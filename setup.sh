@@ -3,7 +3,7 @@
 # Кладётся в корень проекта рядом с app.py. Ищет Python 3.10+, создаёт .venv,
 # ставит зависимости, запускает.  ./setup.sh --no-run  только установить.
 set -u
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 
 NORUN=0
 [ "${1:-}" = "--no-run" ] && NORUN=1
@@ -56,4 +56,4 @@ echo "Установка завершена."
 if [ "$NORUN" = 1 ]; then exit 0; fi
 echo "Запускаю Handbook..."
 echo
-exec ./run.sh
+exec bash ./run.sh

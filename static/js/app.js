@@ -25,8 +25,8 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* приватное окно */ } },
 };
 
-async function api(method, url, body) {
-  const opt = { method, headers: {} };
+async function api(method, url, body, signal) {
+  const opt = { method, signal, headers: {} };
   if (body instanceof FormData) opt.body = body;
   else if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   const res = await fetch(url, opt);
@@ -771,29 +771,51 @@ function wireSearch() {
 /* ---- просмотрщик ---- */
 let V = null;   // состояние открытого просмотрщика
 
+let opening = null;
+
 async function openViewer(docId, { q = '', chunk = null } = {}) {
   closeViewer();
   const host = $('#viewerHost');
-  host.innerHTML = '<div class="viewer"><div class="page-loading">Открываю документ…</div></div>';
+  const controller = opening = new AbortController();
+  host.innerHTML = '<div class="viewer"><div class="page-loading">Открываю документ… <button class="btn btn-ghost">Закрыть</button></div></div>';
+  $('button', host).onclick = closeViewer;
+  document.addEventListener('keydown', viewerKey, true);
   let data;
-  try { data = await api('GET', `/api/docs/${docId}`); } catch (e) { host.innerHTML = ''; toast(e.message, true); return; }
-  V = {
-    doc: data.doc, chunks: data.chunks, sizes: data.sizes || [], figures: data.figures || [], q, hits: [], idx: 0,
-    page: 1, active: null, editing: null, findSeq: 0, startChunk: chunk, mode: '', anchors: [], ign: new Map(),
+  try {
+    data = await api('GET', '/api/docs/' + docId + '/meta' + (chunk ? '?chunk=' + chunk : ''), undefined, controller.signal);
+  } catch (e) {
+    if (controller === opening) { closeViewer(); toast(e.message, true); }
+    return;
+  }
+  if (controller !== opening) return;
+  const session = V = {
+    doc: data.doc, chunks: [], sizes: data.sizes, q, hits: [], hitsByPage: new Map(), idx: 0,
+    active: chunk, editing: null, findSeq: 0, startChunk: chunk, mode: '', anchors: [], ign: new Map(),
+    mounted: new Map(), pending: new Map(), wanted: new Set(), images: new Map(),
   };
   buildViewer();
-  const ch = chunk && V.chunks.find((c) => c.id === chunk);
-  if (ch) { V.active = ch.id; markActive(); scrollToChunk(ch.id); }
-  if (q) await runFind(true); else updateCount();
+  gotoPage(data.target, true);
+  await loadWindow(data.target);
+  if (V !== session) return;
+  if (chunk && blockNode(chunk) && !V.moved) scrollToChunk(chunk);
+  if (q && V.q === q && !V.findSeq) await runFind(true); else updateCount();
 }
 
 function closeViewer() {
-  if (!V) return;
+  opening?.abort();
+  opening = null;
   document.removeEventListener('keydown', viewerKey, true);
-  if (V.ro) V.ro.disconnect();
-  if (V.io) V.io.disconnect();
-  $('#viewerHost').innerHTML = '';
-  V = null;
+  if (V) {
+    V.ro?.disconnect();
+    V.search?.abort();
+    clearTimeout(V.timer);
+    clearTimeout(V.defer);
+    cancelAnimationFrame(V.resize);
+    for (const ctrl of V.pending.values()) ctrl.abort();
+    for (const img of $$('#viewerHost img')) img.removeAttribute('src');
+    V = null;
+  }
+  $('#viewerHost').replaceChildren();
 }
 
 function termBanner(d) {
@@ -847,41 +869,43 @@ function buildViewer() {
   $('#vPgPrev').onclick = () => gotoPage(curPage() - 1);
   $('#vPgNext').onclick = () => gotoPage(curPage() + 1);
   const f = $('#vFind');
-  let t = null;
-  f.addEventListener('input', () => { V.q = f.value.trim(); clearTimeout(t); t = setTimeout(() => runFind(false), 250); });
+  f.addEventListener('input', () => { V.q = f.value.trim(); clearTimeout(V.timer); V.search?.abort(); V.timer = setTimeout(() => runFind(false), 250); });
   f.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); stepHit(e.shiftKey ? -1 : 1); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); stepHit(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); stepHit(-1); }
   });
-  document.addEventListener('keydown', viewerKey, true);
   buildPages();
-  renderFlow();
   wireSync();
 }
 
 
 async function reparseDoc() {
   const d = V.doc;
-  const edited = V.chunks.filter((c) => c.edited).length;
+  const edited = V.doc.edits;
   const ok = await dialog({
     title: 'Перераспознать документ?', ok: 'Перераспознать', danger: edited > 0,
     bodyHtml: `<p style="margin:0;line-height:1.5">Файл будет разобран заново текущей версией распознавания.${edited ? ` Ручные правки (${edited}) будут потеряны.` : ''} Папка не изменится.</p>`,
   });
-  if (!ok) return;
+  if (!ok || V?.doc !== d) return;
   const id = d.id;
   const host = $('#viewerHost');
-  if (V.ro) V.ro.disconnect();
-  if (V.io) V.io.disconnect();
-  host.innerHTML = '<div class="viewer"><div class="page-loading">Распознаю заново, для больших документов это занимает до пары минут…</div></div>';
-  try { await api('POST', `/api/docs/${id}/reparse`); } catch (e) { toast(e.message, true); closeViewer(); return; }
-  const stop = V;
+  const query = V.q;
+  closeViewer();
+  const controller = opening = new AbortController();
+  document.addEventListener('keydown', viewerKey, true);
+  host.innerHTML = '<div class="viewer"><div class="page-loading">Распознаю заново, для больших документов это занимает до пары минут… <button class="btn btn-ghost">Закрыть</button></div></div>';
+  $('button', host).onclick = closeViewer;
+  try { await api('POST', `/api/docs/${id}/reparse`); } catch (e) { if (opening === controller) { toast(e.message, true); closeViewer(); } return; }
   for (let i = 0; i < 240; i++) {
     await new Promise((r) => setTimeout(r, 1500));
-    if (V !== stop) return;                                  // окно закрыли
-    const list = await api('GET', '/api/uploads');
+    if (opening !== controller) return;
+    let list;
+    try { list = await api('GET', '/api/uploads', undefined, controller.signal); }
+    catch (e) { if (opening === controller) { toast(e.message, true); closeViewer(); } return; }
+    if (opening !== controller) return;
     const cur = list.find((x) => x.id === id);
-    if (cur && cur.status !== 'processing') { await refresh({ quiet: true }); await openViewer(id, { q: stop.q }); return; }
+    if (cur && cur.status !== 'processing') { await refresh({ quiet: true }); if (opening === controller) await openViewer(id, { q: query }); return; }
   }
   toast('Распознавание занимает слишком долго, откройте файл позже', true);
   closeViewer();
@@ -900,7 +924,11 @@ function seamlessCopy(range) {
     const last = () => items[items.length - 1];
     const tbl = blk.querySelector('table');
     if (tbl) {
-      const rows = [...tbl.rows].map((r) => [...r.cells].map((c) => clean(c.textContent)));
+      const rows = [...tbl.rows].map(r => {
+        const cells = Array(tbl.querySelectorAll('col').length).fill('');
+        for (const cell of r.cells) cells[Number(cell.dataset.col ?? cell.cellIndex)] = clean(cell.textContent);
+        return cells;
+      });
       const cap = blk.querySelector('.tbl-cap');
       const capText = cap ? clean(cap.textContent) : '';
       const prev = last();
@@ -945,7 +973,7 @@ function wireCopy() {
 }
 
 function viewerKey(e) {
-  if (!V) return;
+  if (!V) { if (opening && e.key === 'Escape') closeViewer(); return; }
   if ($('#dialogHost').children.length) return;
   if (e.key === 'Escape') {
     e.stopPropagation();
@@ -955,34 +983,145 @@ function viewerKey(e) {
 
 /* правая панель */
 function buildPages() {
-  const sc = $('#vPageScroll');
-  sc.innerHTML = '';
   const wrap = el('div', { class: 'pages' });
-  const total = V.doc.pages || V.sizes.length || 1;
-  for (let n = 1; n <= total; n++) {
+  const inner = el('div', { class: 'pages sheets' });
+  V.pages = [];
+  V.sheets = [];
+  V.items = [];
+  for (let n = 1; n <= sheetCount(); n++) {
     const [w, h] = V.sizes[n - 1] || [595, 842];
     const pg = el('div', { class: 'pg', 'data-page': n });
-    pg.style.aspectRatio = `${w} / ${h}`;
-    pg.appendChild(el('div', { class: 'pg-num', text: String(n) }));
-    pg.appendChild(el('div', { class: 'page-boxes' }));
+    pg.style.aspectRatio = w + ' / ' + h;
     wrap.appendChild(pg);
+    V.pages.push(pg);
+    const sh = el('div', { class: 'pg sheet', 'data-page': n });
+    inner.appendChild(sh);
+    V.sheets.push(sh);
   }
-  sc.appendChild(wrap);
-  V.io = new IntersectionObserver((entries) => {
-    for (const en of entries) {
-      if (!en.isIntersecting) continue;
-      const pg = en.target;
-      if (pg.dataset.loaded) continue;
-      pg.dataset.loaded = '1';
-      const img = el('img', { alt: `Страница ${pg.dataset.page}`, decoding: 'async' });
-      img.onload = () => pg.classList.add('ready');
-      img.src = `/api/docs/${V.doc.id}/page/${pg.dataset.page}.png`;
-      pg.insertBefore(img, pg.firstChild);
-    }
-  }, { root: sc, rootMargin: '1400px 0px' });
-  for (const pg of $$('.pg', sc)) V.io.observe(pg);
+  inner.appendChild(el('div', { class: 'v-note', text: 'Правки меняют текст в поиске. Подсветка справа остаётся привязана к исходному распознаванию.' }));
+  $('#vPageScroll').appendChild(wrap);
+  $('#vParse').appendChild(inner);
+  sizeSheets();
 }
-const pgEl = (n) => $(`.pg[data-page="${n}"]`, $('#vPageScroll'));
+const pgEl = n => V.pages[n - 1];
+
+function sizeSheets() {
+  V.geometry = null;
+  V.pw = pageWidthPx();
+  $('#vParse').style.setProperty('--pw', V.pw + 'px');
+  V.sheets.forEach((sh, i) => {
+    const [w, h] = V.sizes[i] || [595, 842];
+    sh.style.minHeight = (V.pw * h / w) + 'px';
+  });
+}
+
+function loadImage(n) {
+  const pg = pgEl(n);
+  const width = V.pw * devicePixelRatio;
+  const tier = width <= 1100 ? 1100 : width <= 1600 ? 1600 : 2200;
+  if (V.images.get(n) === tier) return;
+  V.images.set(n, tier);
+  const img = el('img', { alt: 'Страница ' + n, decoding: 'async' });
+  img.onload = () => pg.classList.add('ready');
+  img.onerror = () => {
+    if (!pg.contains(img)) return;
+    const retry = el('button', {class:'pg-retry btn', text:'Повторить загрузку страницы'});
+    retry.onclick = () => { V.images.delete(n); loadImage(n); renderBoxes(); };
+    img.replaceWith(retry);
+  };
+  pg.replaceChildren(img, el('div', {class:'page-boxes'}));
+  img.src = '/api/docs/' + V.doc.id + '/page/' + n + '.png?width=' + tier;
+}
+
+function scheduleWindow() {
+  clearTimeout(V.defer);
+  V.defer = setTimeout(() => loadWindow(curPage()), 55);
+}
+
+// Only the current range owns heavy nodes. Keep an editor and an active selection alive.
+async function loadWindow(n) {
+  const session = V;
+  const right = $('#vPageScroll');
+  const end = Math.floor(rightToPos(right.scrollTop + right.clientHeight)) + 1;
+  const wanted = new Set([n]);
+  for (let i = Math.max(1, n - 1); i <= Math.min(sheetCount(), Math.max(n + 1, Math.min(n + 7, end + 1))); i++) wanted.add(i);
+  V.wanted = wanted;
+  for (const [page, ctrl] of V.pending) if (!wanted.has(page)) {
+    ctrl.abort();
+    for (const [k, req] of V.pending) if (req === ctrl) {
+      V.pending.delete(k);
+      V.sheets[k - 1].replaceChildren();
+    }
+  }
+  for (const page of V.images.keys()) if (!wanted.has(page)) {
+    const pg = pgEl(page);
+    $('img', pg)?.removeAttribute('src');
+    pg.replaceChildren(); pg.classList.remove('ready');
+    V.images.delete(page);
+  }
+  const selection = getSelection();
+  for (const [page, items] of V.mounted) {
+    const sh = V.sheets[page - 1];
+    if (wanted.has(page) || items.some(it => it.chunk && it.chunk.id === V.editing) ||
+        (selection && !selection.isCollapsed && selection.containsNode(sh, true))) continue;
+    // Оставляем фактическую высоту подгруженного листа при его выгрузке.
+    if (!sh.querySelector('.editing')) sh.style.minHeight = sh.getBoundingClientRect().height + 'px';
+    for (const img of $$('img', sh)) img.removeAttribute('src');
+    sh.replaceChildren();
+    V.mounted.delete(page);
+  }
+  rebuildItems();
+  loadImage(n);
+  await fetchPages([n]);
+  if (session !== V || V.wanted !== wanted) return;
+  const missing = [];
+  for (const page of wanted) {
+    loadImage(page);
+    if (page !== n && !V.mounted.has(page) && !V.pending.has(page)) missing.push(page);
+  }
+  renderBoxes();
+  for (let i = 0; i < missing.length; i += 6) {
+    if (session !== V || V.wanted !== wanted) return;
+    await fetchPages(missing.slice(i, i + 6));
+  }
+}
+
+async function fetchPages(numbers) {
+  const session = V;
+  const pages = numbers.filter(n => !V.mounted.has(n) && !V.pending.has(n));
+  if (!pages.length) return;
+  const ctrl = new AbortController();
+  for (const n of pages) {
+    V.pending.set(n, ctrl);
+    V.sheets[n - 1].replaceChildren(el('div', {class:'pg-empty', text:'Загрузка…'}));
+  }
+  const first = pages[0], last = pages[pages.length-1];
+  try {
+    const data = await api('GET', '/api/docs/' + V.doc.id + '/window?first=' + first + '&last=' + last, undefined, ctrl.signal);
+    if (V !== session || ctrl.signal.aborted) return;
+    if (data.warning) toast(data.warning, true);
+    const existing = new Map(V.chunks.map(c => [c.id, c]));
+    const chunks = data.chunks.map(c => existing.get(c.id) || c);
+    const body = flowItems(chunks, data.figures);
+    for (const n of pages) {
+      if (!V.wanted.has(n)) continue;
+      mountSheet(n, body.filter(it => (it.seg?.page || it.fig?.page || it.chunk.page) === n), chunks);
+    }
+    rebuildItems();
+    alignAll(pages);
+    computeAnchors();
+    if (V.hits.length) showHit(V.idx, false);
+  } catch (err) {
+    if (V !== session || ctrl.signal.aborted) return;
+    for (const n of pages) {
+      const retry = el('button', {class:'btn pg-retry', text:'Не удалось загрузить текст. Повторить'});
+      retry.onclick = () => fetchPages([n]);
+      V.sheets[n - 1].replaceChildren(retry);
+    }
+  } finally {
+    for (const n of pages) if (session.pending.get(n) === ctrl) session.pending.delete(n);
+  }
+}
 
 /* левая панель */
 const CAPTION_RE = /^(рисунок|рис\.)\s/i;
@@ -994,10 +1133,10 @@ function chunkPos(c, prev) {
 }
 
 // у каждого куска позиция в страницах: 0 - верх 1-й страницы, 1 - верх 2-й
-function flowItems() {
+function flowItems(chunks, figures) {
   const items = [];
   let prev = null;
-  V.chunks.forEach((c, i) => {
+  chunks.forEach((c, i) => {
     if (c.kind === 'table' && c.data && c.geom && c.geom.length) {
       // таблица знает где начинается и кончается на каждой странице
       c.geom.forEach((g, k) => {
@@ -1026,7 +1165,7 @@ function flowItems() {
     prev = { page: p.page, y: p.y, pos };
     items.push({ kind: 'chunk', pos, pr: 2, seq: i, chunk: c, y: pos - (p.page - 1) });
   });
-  V.figures.forEach((f, i) => {
+  figures.forEach((f, i) => {
     let pos = f.page - 1 + f.box[1];
     let y = f.box[1];
     const whole = (f.box[2] - f.box[0]) * (f.box[3] - f.box[1]) > 0.9;   // чертёж на весь лист: после его заголовка
@@ -1043,126 +1182,92 @@ function flowItems() {
 
 function sheetCount() { return V.doc.pages || V.sizes.length || 1; }
 
-function renderFlow() {
-  const box = $('#vParse');
-  box.innerHTML = '';
-  const inner = el('div', { class: 'pages sheets' });
-  box.appendChild(inner);
-  const total = sheetCount();
-  V.sheets = [];
-  for (let n = 1; n <= total; n++) {
-    const sh = el('div', { class: 'pg sheet', 'data-page': n });
-    sh.appendChild(el('div', { class: 'pg-num', text: String(n) }));
-    inner.appendChild(sh);
-    V.sheets.push(sh);
-  }
-  const body = flowItems();
-  V.items = V.sheets.map((sh, i) => ({ kind: 'sheet', pos: i, page: i + 1, node: sh }));
-  V.attach = {};
-  let lastChunk = null, lastSheet = -1;
+function rebuildItems() {
+  V.items = [...V.mounted.values()].flat();
+  V.chunks = [...new Set(V.items.filter(it => it.chunk).map(it => it.chunk))];
+}
+
+function mountSheet(n, body, chunks) {
+  const sh = V.sheets[n - 1];
+  sh.replaceChildren();
+  V.mounted.set(n, body);
+  let last = null;
   for (const it of body) {
-    const si = Math.max(0, Math.min(total - 1, Math.floor(it.pos + 1e-6)));
-    const sh = V.sheets[si];
-    if (si !== lastSheet) { lastChunk = null; lastSheet = si; }
-    it.sheet = si;
+    it.sheet = n - 1;
     if (it.kind === 'chunk') {
-      lastChunk = it;
+      last = it;
       it.node = blockEl(it.chunk, it);
       sh.appendChild(it.node);
     } else {
-      const fig = figureEl(it.fig);
-      it.node = fig;
-      if (lastChunk) {                     // рисунок сразу за текстом - подпись остаётся под ним
-        (V.attach[lastChunk.chunk.id] = V.attach[lastChunk.chunk.id] || []).push(it);
-        const anchor = $('.cap-line', lastChunk.node);
-        if (anchor) anchor.before(fig); else lastChunk.node.appendChild(fig);
-      } else sh.appendChild(fig);
+      it.node = figureEl(it.fig);
+      if (last) {
+        (last.figures ||= []).push(it.node);
+        const anchor = $('.cap-line', last.node);
+        if (anchor) anchor.before(it.node); else last.node.appendChild(it.node);
+      } else sh.appendChild(it.node);
     }
-    V.items.push(it);
   }
-  // пустая страница - подпись по центру
-  V.sheets.forEach((sh, i) => {
-    if (!$('.blk, .doc-fig', sh)) {
-      const spanned = V.chunks.some((c) => c.page < i + 1 && (c.page_to || c.page) >= i + 1);
-      sh.appendChild(el('div', { class: 'pg-empty', text: spanned ? 'Продолжение текста со страницы выше' : 'На странице нет распознанного текста' }));
-    }
-  });
-  inner.appendChild(el('div', { class: 'v-note', text: 'Правки меняют текст в поиске. Подсветка на странице справа привязана к исходному распознаванию и после правки не пересчитывается.' }));
-  alignAll();
-  markActive();
+  if (!body.length) {
+    const spanned = chunks.some(c => c.page < n && c.page_to >= n);
+    sh.appendChild(el('div', { class: 'pg-empty', text: spanned ? 'Продолжение текста со страницы выше' : 'На странице нет распознанного текста' }));
+  }
 }
 
 /* Листы слева такого же размера как справа, блоки стоят на высоте оригинала.
    Короткая и пустая страница занимает столько же места, сколько справа, поэтому прокрутка не «прыгает». */
-const GAP = 14;
+
 function pageWidthPx() {
   const sc = $('#vPageScroll');
   const pg = sc && $('.pg:not(.sheet)', sc);
   return pg ? pg.getBoundingClientRect().width : 700;
 }
-function alignAll() {
+function alignAll(numbers = V.mounted.keys()) {
   if (!V || !V.sheets || !$('#vParse') || !$('#vPageScroll')) return;
   const pw = pageWidthPx();
   const host = $('#vParse');
   host.style.setProperty('--pw', pw + 'px');
   V.pw = pw;
-  const hs = V.sheets.map((_sh, i) => { const [w, h] = V.sizes[i] || [595, 842]; return pw * h / w; });
-  let ideal = 0;
-  const base = V.sheets[0].offsetTop;
-  const top0 = () => V.sheets[0].getBoundingClientRect().top;
-  for (let i = 0; i < V.sheets.length; i++) {
-    const sh = V.sheets[i], H = hs[i];
-    const baseSw = pw * 595 / ((V.sizes[i] || [595])[0] || 595);       // шрифт от размера страницы (а3 вдвое шире а4)
-    const mine = V.items.filter((it) => it.sheet === i && it.node && it.node.isConnected && it.node.parentElement === sh && !it.node.hidden);
-    // не влезает по высоте - чуть ужимаем шрифт, но не меньше 70%
-    let scale = 1;
-    for (let attempt = 0; attempt < 9; attempt++) {
-      sh.style.setProperty('--sw', (baseSw * scale) + 'px');
-      for (const ch of sh.children) { ch.style.marginTop = ''; }
-      sh.style.minHeight = '0px';
-      const actualTop = sh.offsetTop - base;
-      // то, что не влезло на прошлых листах, съедает высоту этого - низ листа не должен уехать
-      sh.style.minHeight = Math.max(48, ideal + H - actualTop) + 'px';
-      let over = 0;
-      for (const it of mine) {
-        const want = ideal + it.y * H;
-        const tbl = it.kind === 'chunk' && it.chunk.kind === 'table' ? $('.tbl', it.node) : null;
-        const grid = tbl && !tbl.classList.contains('te-grid');
-        // кегль и интервал как в оригинале
-        const sfs = it.seg && it.seg.fs;
-        it.node.style.fontSize = sfs ? (sfs * pw * scale) + 'px' : '';
-        it.node.style.lineHeight = it.seg && it.seg.lh ? String(Math.max(1, it.seg.lh)) : '';
-        it.node.classList.toggle('has-fs', !!sfs);
-        const tbase = sfs ? 1 : 0.86;
-        if (it.seg && it.seg.box) {            // у таблицы известна рамка - берём из неё край, ширину и высоту
-          const sw = sh.clientWidth, padL = parseFloat(getComputedStyle(sh).paddingLeft) || 0;
-          const [x0, y0, x1, y1] = it.seg.box;
-          it.node.style.boxSizing = 'border-box';
-          it.node.style.marginLeft = Math.round(x0 * sw - padL - 13) + 'px';
-          it.node.style.width = Math.round((x1 - x0) * sw + 43) + 'px';
-          if (grid) {
-            // таблица не должна вылезти за рамку - ужимаем шрифт
-            const target = Math.max(0, (y1 - y0) * H);
-            tbl.style.height = ''; tbl.style.fontSize = sfs ? '1em' : '';
-            let fs = 1;
-            while (tbl.offsetHeight > target + 2 && fs > 0.55) { fs -= 0.05; tbl.style.fontSize = (tbase * fs) + 'em'; }
-            tbl.style.height = target + 'px';
-          }
-        }
-        // выравниваем по верху самой таблицы (заголовок над ней выше рамки)
-        const ref = (it.seg && grid) ? tbl : it.node;
-        const have = ref.getBoundingClientRect().top - top0();
-        if (have < want - 1) it.node.style.marginTop = Math.round(want - have) + 'px';
-        else over = Math.max(over, have - want);
-        if (!it.seg && tbl && grid && it.chunk.y1 != null) tbl.style.height = Math.max(0, (it.chunk.y1 - it.y) * H) + 'px';
+  for (const n of numbers) {
+    const i = n - 1;
+    const [width, height] = V.sizes[i] || [595, 842];
+    const sh = V.sheets[i], H = pw * height / width;
+    // Кегль зависит только от масштаба оригинала. При нехватке места
+    // сокращаем свободные интервалы, а переполнение увеличивает высоту листа.
+    sh.style.setProperty('--sw', (pw * 595 / width) + 'px');
+    sh.style.minHeight = H + 'px';
+    const items = (V.mounted.get(n) || []).filter(it => it.node.parentElement === sh && !it.node.hidden);
+    const sw = sh.clientWidth, padL = parseFloat(getComputedStyle(sh).paddingLeft) || 0;
+    for (const it of items) {
+      const node = it.node;
+      node.style.marginTop = '';
+      node.style.fontSize = it.seg?.fs ? (it.seg.fs * pw) + 'px' : '';
+      node.style.lineHeight = it.seg?.lh ? String(Math.max(1, it.seg.lh)) : '';
+      node.classList.toggle('has-fs', !!it.seg?.fs);
+      if (it.seg?.box) {
+        const [x0, , x1] = it.seg.box;
+        node.style.boxSizing = 'border-box';
+        node.style.marginLeft = Math.round(x0 * sw - padL - 13) + 'px';
+        node.style.width = Math.round((x1 - x0) * sw + 43) + 'px';
       }
-      let bottom = 0;
-      for (const it of mine) bottom = Math.max(bottom, it.node.getBoundingClientRect().bottom - top0());
-      const spill = bottom + (parseFloat(getComputedStyle(sh).paddingBottom) || 0) - (ideal + H);
-      if ((over <= 3 && spill <= 2) || scale <= 0.7) break;
-      scale = Math.max(0.7, scale * 0.95);
+      const table = $('.tbl:not(.te-grid)', node);
+      if (!table) continue;
+      const span = it.seg?.box ? it.seg.box[3] - it.seg.box[1] : (it.chunk?.y1 ?? 0) - it.y;
+      // Высота таблицы в CSS задаёт минимум, длинные строки могут переноситься.
+      table.style.height = span > 0 ? (span * H) + 'px' : '';
     }
-    ideal += H + GAP;
+    // Сначала измеряем весь лист, затем применяем отступы без повторной вёрстки.
+    const top = sh.getBoundingClientRect().top;
+    const bottom = items.reduce((y, it) => Math.max(y, it.node.getBoundingClientRect().bottom - top), 0);
+    const space = Math.max(0, Math.floor(H - bottom - parseFloat(getComputedStyle(sh).paddingBottom)));
+    let added = 0;
+    const gaps = items.map(it => {
+      const ref = $('.tbl:not(.te-grid)', it.node) || it.node;
+      const have = ref.getBoundingClientRect().top - top + added;
+      const gap = Math.min(space - added, Math.max(0, Math.round(it.y * H - have)));
+      added += gap;
+      return gap;
+    });
+    items.forEach((it, k) => { if (gaps[k]) it.node.style.marginTop = gaps[k] + 'px'; });
   }
 }
 
@@ -1232,18 +1337,38 @@ function paragraphs(text) {
 
 function fillSegment(body, c, seg, k) {
   const q = V.q;
-  let caption = c.title;
+  const single = c.data[0]?.length === 1;
+  let caption = single && /^Таблица [0-9]+$/.test(c.title) ? "" : c.title;
   if (k > 0) {
-    const m = /таблиц\w*\s+([^\s.,:;]+)/i.exec(c.title || '');
+    const m = /таблиц[а-яё]*\s+([^\s.,:;]+)/i.exec(c.title || '');
     caption = 'Продолжение таблицы' + (m ? ' ' + m[1] : '');
   }
   if (caption) body.appendChild(el('div', { class: 'tbl-cap' }, highlight(caption, q)));
   const rows = c.data.slice(seg.r0, seg.r1);
   if (k > 0 && seg.hdr && c.data.length) rows.unshift(c.data[0]);
-  const head = (k === 0 || seg.hdr) ? 1 : 0;
-  const html = rows.map((r, i) => `<tr>${r.map((cell) => (i < head ? '<th>' : '<td>') + highlight(cell, q) + (i < head ? '</th>' : '</td>')).join('')}</tr>`).join('');
-  const wrap = el('div', { class: 'tbl-scroll' });
-  wrap.innerHTML = `<table class="tbl">${html}</table>`;
+  const head = !single && (k === 0 || seg.hdr) ? 1 : 0;
+  const width = rows[0]?.length;
+  const ruled = seg.widths?.length === width && width > 0;
+  const spans = new Map();
+  if (ruled) {
+    for (const [start, col, count] of seg.spans || []) {
+      // Не прячем данные, если пользователь заполнил ячейку под объединённой.
+      if (start + count > rows.length || rows.slice(start + 1, start + count).some(r => r[col])) continue;
+      spans.set(start * width + col, count);
+      for (let j = 1; j < count; j++) spans.set((start + j) * width + col, 0);
+    }
+  }
+  const cols = ruled ? '<colgroup>' + seg.widths.map(w => '<col style="width:' + (w * 100) + '%">').join('') + '</colgroup>' : '';
+  const html = rows.map((r, i) => {
+    const tag = i < head ? 'th' : 'td';
+    return '<tr>' + r.map((cell, j) => {
+      const span = spans.get(i * width + j) ?? 1;
+      if (!span) return '';
+      return `<${tag} data-col="${j}" rowspan="${span}">${highlight(cell, q)}</${tag}>`;
+    }).join('') + '</tr>';
+  }).join('');
+  const wrap = el('div', { class: 'tbl-scroll' + (single ? ' single-column' : '') });
+  wrap.innerHTML = `<table class="tbl${ruled ? ' ruled' : ''}">${cols}${html}</table>`;
   body.appendChild(wrap);
 }
 
@@ -1487,13 +1612,11 @@ function teDo(host, op) {
 
 function blockNode(id) { return $(`.blk[data-id="${id}"]`, $('#vParse')); }
 
-function blockNodes(id) { return $$(`.blk[data-id="${id}"]`, $('#vParse')); }
-
-function replaceBlock(id) {
+function replaceBlock(id, align = true) {
   const c = V.chunks.find((x) => x.id === id);
   const its = V.items.filter((x) => x.chunk && x.chunk.id === id);
   if (!c || !its.length) return;
-  const figs = (V.attach[id] || []).map((it) => it.node);
+
   // число кусков меняется только при переразборе, при правке куски те же, строки пересчитал сервер
   its.forEach((it, k) => {
     const old = it.node;
@@ -1502,11 +1625,10 @@ function replaceBlock(id) {
     const fresh = blockEl(c, it);
     old.replaceWith(fresh);
     it.node = fresh;
+    const anchor = $('.cap-line', fresh);
+    for (const f of it.figures || []) { if (anchor) anchor.before(f); else fresh.appendChild(f); }
   });
-  const last = its[its.length - 1].node;
-  const anchor = $('.cap-line', last);
-  for (const f of figs) { if (anchor) anchor.before(f); else last.appendChild(f); }
-  alignAll();
+  if (align) { alignAll(); computeAnchors(); }
 }
 
 function startEdit(id) {
@@ -1518,18 +1640,21 @@ function startEdit(id) {
 }
 function cancelEdit() { const id = V.editing; V.editing = null; V.te = null; if (id) replaceBlock(id); }
 async function saveEdit(id) {
+  const session = V;
   const blk = blockNode(id);
   const c = V.chunks.find((x) => x.id === id);
   if (c.kind === 'table' && c.data) teSync($('.te', blk));
   const payload = (c.kind === 'table' && c.data) ? { rows: V.te.rows } : { text: $('textarea', blk).value };
   try {
     const upd = await api('PATCH', `/api/chunks/${id}`, payload);
+    if (V !== session) return;
+    if (!c.edited) V.doc.edits++;
     const y = c.y;
     Object.assign(c, upd); c.y = y;
-    V.editing = null; V.te = null;
+    if (V.editing === id) { V.editing = null; V.te = null; }
     replaceBlock(id);
     toast('Сохранено, поиск обновлён');
-  } catch (e) { $('.ck-err', blk).textContent = e.message; }
+  } catch (e) { if (V === session && $('.ck-err', blk)) $('.ck-err', blk).textContent = e.message; }
 }
 
 function markActive() {
@@ -1546,8 +1671,11 @@ function computeAnchors() {
   if (!V || !$('#vParse') || !$('#vPageScroll')) return;
   const left = $('#vParse');
   const pts = [{ top: 0, pos: 0 }];
+  const marks = new Set([1, sheetCount()]);
+  for (const n of V.mounted.keys()) for (const k of [n-1,n,n+1]) if (V.sheets[k-1]) marks.add(k);
+  for (const n of marks) pts.push({top:relTop(V.sheets[n-1], left), pos:n-1, mark:true});
   for (const it of V.items) {
-    if (!it.node || !it.node.isConnected) continue;
+    if (!it.node || !it.node.isConnected || it.node.hidden) continue;
     pts.push({ top: relTop(it.node, left), pos: Math.max(0, it.pos), mark: it.kind === 'sheet' });
   }
   // конец левой = конец правой, иначе последние экраны не доезжают
@@ -1567,9 +1695,11 @@ function computeAnchors() {
 }
 
 function pagesGeom() {
+  if (V.geometry) return V.geometry;
   const g = [];
   const sc = $('#vPageScroll');
-  for (const pg of $$('.pg', sc)) g.push({ top: relTop(pg, sc), h: pg.offsetHeight });
+  for (const pg of V.pages) g.push({ top: relTop(pg, sc), h: pg.offsetHeight });
+  V.geometry = g;
   return g;
 }
 function posToRight(pos) {
@@ -1580,7 +1710,11 @@ function posToRight(pos) {
 function rightToPos(top) {
   const g = pagesGeom(); if (!g.length) return 0;
   let i = 0;
-  while (i + 1 < g.length && g[i + 1].top <= top) i++;
+  let upper = g.length;
+  while (i + 1 < upper) {
+    const mid = (i + upper) >> 1;
+    if (g[mid].top <= top) i = mid; else upper = mid;
+  }
   return i + Math.min(1, Math.max(0, (top - g[i].top) / (g[i].h || 1)));
 }
 function leftToPos(top) {
@@ -1603,29 +1737,39 @@ function posToLeft(pos) {
 }
 
 function setScroll(elm, top) {
-  V.ign.set(elm, performance.now() + 140);
   elm.scrollTop = Math.max(0, top);
+  V.ign.set(elm, elm.scrollTop);
 }
 function curPage() { return Math.max(1, Math.min(V.doc.pages || 1, Math.floor(rightToPos($('#vPageScroll').scrollTop + 4) + 1e-6) + 1)); }
 
 function wireSync() {
   const left = $('#vParse'), right = $('#vPageScroll');
-  const guard = (elm) => performance.now() < (V.ign.get(elm) || 0);
+  const guard = (elm) => Math.abs(elm.scrollTop - (V.ign.get(elm) ?? -100)) < 0.5;
   left.addEventListener('scroll', () => {
     if (guard(left)) return;
+    V.ign.delete(left);
+    V.moved = true; scheduleWindow();
     setScroll(right, posToRight(leftToPos(left.scrollTop + 6)));
     updatePager();
   }, { passive: true });
   right.addEventListener('scroll', () => {
     if (guard(right)) return;
+    V.ign.delete(right);
+    V.moved = true; scheduleWindow();
     setScroll(left, posToLeft(rightToPos(right.scrollTop + 6)));
     updatePager();
   }, { passive: true });
-  let raf = 0;
-  const recalc = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { computeAnchors(); }); };
+  const session = V;
   V.ro = new ResizeObserver(() => {
-    if (Math.abs(pageWidthPx() - (V.pw || 0)) > 0.5) alignAll();
-    recalc();
+    if (V !== session) return;
+    cancelAnimationFrame(V.resize);
+    V.resize = requestAnimationFrame(() => {
+      if (V !== session) return;
+      if (Math.abs(pageWidthPx() - V.pw) > 0.5) {
+        sizeSheets(); alignAll(); scheduleWindow();
+      }
+      computeAnchors();
+    });
   });
   V.ro.observe($('.pages.sheets', left));
   V.ro.observe($('.pages', right));
@@ -1639,14 +1783,15 @@ function updatePager() {
   $('#vPg').textContent = `стр. ${n} / ${total}`;
   $('#vPgPrev').disabled = n <= 1; $('#vPgNext').disabled = n >= total;
 }
-function gotoPage(n) {
+function gotoPage(n, initial = false) {
+  if (!initial) { V.moved = true; scheduleWindow(); }
   const total = V.doc.pages || 1;
   n = Math.max(1, Math.min(total, n));
   computeAnchors();
-  const mark = V.items.find((x) => x.kind === 'sheet' && x.page === n && x.node && x.node.isConnected);
+  const mark = V.sheets[n - 1];
   const left = $('#vParse');
   setScroll($('#vPageScroll'), posToRight(n - 1));
-  setScroll(left, mark ? relTop(mark.node, left) - 6 : posToLeft(n - 1));
+  setScroll(left, mark ? relTop(mark, left) - 6 : posToLeft(n - 1));
   updatePager();
 }
 
@@ -1664,11 +1809,11 @@ function scrollToHit(h, markEl, blk) {
   computeAnchors();
   const right = $('#vPageScroll'), left = $('#vParse');
   const pg = pgEl(h.page);
-  if (pg) setScroll(right, relTop(pg, right) + h.boxes[0][1] * pg.offsetHeight - right.clientHeight / 3);
+  if (pg) setScroll(right, relTop(pg, right) + Math.max(0, h.boxes[0][1] * pg.offsetHeight - right.clientHeight / 3));
   const target = markEl || blk;
   if (target) {
     const top = relTop(target, left);
-    setScroll(left, top - left.clientHeight / 3);
+    setScroll(left, Math.max(relTop(V.sheets[h.page - 1], left), top - left.clientHeight / 3));
   }
   updatePager();
 }
@@ -1679,38 +1824,50 @@ function renderBoxes() {
   const total = V.hits.length;
   note.textContent = V.q ? (total ? `совпадений в документе: ${total}` : 'совпадений нет') : '';
   for (const b of $$('.page-boxes', $('#vPageScroll'))) b.innerHTML = '';
-  V.hits.forEach((h, i) => {
-    const pg = pgEl(h.page);
-    if (!pg) return;
-    const boxes = $('.page-boxes', pg);
-    for (const b of h.boxes) {
-      const pad = 0.002;
-      const d = el('div', { class: 'hit' + (i === V.idx ? ' cur' : '') });
-      d.style.left = ((b[0] - pad) * 100) + '%'; d.style.top = ((b[1] - pad) * 100) + '%';
-      d.style.width = ((b[2] - b[0] + 2 * pad) * 100) + '%'; d.style.height = ((b[3] - b[1] + 2 * pad) * 100) + '%';
-      boxes.appendChild(d);
+  for (const n of V.images.keys()) {
+    for (const i of V.hitsByPage.get(n) || []) {
+      const h = V.hits[i];
+      const pg = pgEl(h.page);
+      const boxes = $('.page-boxes', pg);
+      if (!boxes) continue;
+      for (const b of h.boxes) {
+        const pad = 0.002;
+        const d = el('div', { class: 'hit' + (i === V.idx ? ' cur' : '') });
+        d.style.left = ((b[0] - pad) * 100) + '%'; d.style.top = ((b[1] - pad) * 100) + '%';
+        d.style.width = ((b[2] - b[0] + 2 * pad) * 100) + '%'; d.style.height = ((b[3] - b[1] + 2 * pad) * 100) + '%';
+        d.dataset.hit = i;
+        boxes.appendChild(d);
+      }
     }
-  });
+  }
 }
 
 /* поиск внутри документа */
 async function runFind(initial) {
+  const session = V;
+  V.search?.abort();
+  V.search = new AbortController();
   const seq = ++V.findSeq;
   const q = V.q;
-  if (!q) { V.hits = []; V.idx = 0; updateCount(); rerenderBlocks(); renderBoxes(); return; }
+  if (!q) { V.hitsByPage.clear(); V.hits = []; V.idx = 0; updateCount(); rerenderBlocks(); renderBoxes(); return; }
   const chunkParam = initial && V.startChunk ? `&chunk=${V.startChunk}` : '';
   let data;
-  try { data = await api('GET', `/api/docs/${V.doc.id}/find?q=${encodeURIComponent(q)}${chunkParam}`); } catch (e) { return; }
-  if (!V || seq !== V.findSeq) return;
+  try { data = await api('GET', `/api/docs/${V.doc.id}/find?compact=1&q=${encodeURIComponent(q)}${chunkParam}`, undefined, V.search.signal); } catch (e) { if (V === session && !V.search.signal.aborted && seq === V.findSeq) toast(e.message, true); return; }
+  if (V !== session || seq !== V.findSeq || V.q !== q) return;
   V.hits = data.hits; V.mode = data.mode;
+  V.hitsByPage.clear();
+  V.hits.forEach((hit, i) => {
+    if (!V.hitsByPage.has(hit.page)) V.hitsByPage.set(hit.page, []);
+    V.hitsByPage.get(hit.page).push(i);
+  });
   V.idx = Math.min(data.start || 0, Math.max(0, data.hits.length - 1));
   updateCount();
   rerenderBlocks();
   renderBoxes();
-  if (V.hits.length) showHit(V.idx, true);
+  if (V.hits.length) showHit(V.idx, !initial || !V.moved);
 }
 function rerenderBlocks() {
-  for (const c of V.chunks) if (c.id !== V.editing) replaceBlock(c.id);
+  for (const c of V.chunks) if (c.id !== V.editing) replaceBlock(c.id, false);
   alignAll();
   markActive();
 }
@@ -1733,26 +1890,23 @@ function showHit(i, scroll) {
   updateCount();
   if (h.chunk) V.active = h.chunk;
   markActive();
-  for (const [k, d] of $$('.page-boxes .hit', $('#vPageScroll')).entries()) d.classList.remove('cur');
-  // текущее - оранжевое
-  const pg = pgEl(h.page);
-  if (pg) {
-    const all = V.hits.map((x, k) => ({ x, k })).filter((o) => o.x.page === h.page);
-    let nodeIdx = 0;
-    for (const o of all) { if (o.k === i) break; nodeIdx += o.x.boxes.length; }
-    const nodes = $$('.hit', $('.page-boxes', pg));
-    for (let k = 0; k < h.boxes.length; k++) if (nodes[nodeIdx + k]) nodes[nodeIdx + k].classList.add('cur');
-  }
+  for (const d of $$('.hit.cur', $('#vPageScroll'))) d.classList.remove('cur');
+  for (const d of $$('[data-hit="' + i + '"]', pgEl(h.page))) d.classList.add('cur');
   for (const m of $$('mark.cur', $('#vParse'))) m.classList.remove('cur');
-  const blk = h.chunk ? blockNode(h.chunk) : null;
+  const sheet = V.sheets[h.page - 1];
+  const blk = h.chunk && sheet ? $('.blk[data-id="' + h.chunk + '"]', sheet) : null;
   let markEl = null;
   if (blk) {
-    const before = V.hits.slice(0, i).filter((x) => x.chunk === h.chunk).length;
-    const marks = blockNodes(h.chunk).flatMap((b) => $$('mark', b));
+    const before = V.hitsByPage.get(h.page).filter(k => k < i && V.hits[k].chunk === h.chunk).length;
+    const marks = $$('mark', blk);
     markEl = marks[Math.min(before, marks.length - 1)] || null;
     if (markEl) markEl.classList.add('cur');
   }
-  if (scroll) scrollToHit(h, markEl, blk);
+  if (scroll) {
+    scrollToHit(h, markEl, blk);
+    if (!blk) setScroll($('#vParse'), posToLeft(rightToPos($('#vPageScroll').scrollTop)));
+    loadWindow(h.page);
+  }
 }
 
 

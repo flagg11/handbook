@@ -11,3 +11,8 @@ _*.zip
 .dokhran_trash/
 .handbook_trash/
 _to_delete/
+
+.env.*
+!.env.example
+handbook.env*
+env.bat

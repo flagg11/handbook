@@ -38,6 +38,7 @@ class Block:
     text: str = ""
     rows: list | None = None  # для таблиц - строки, в строке ячейки
     box: tuple | None = None  # для таблиц - рамка (x0, y0, x1, y1) в долях страницы
+    layout: dict | None = None
     fs: float | None = None  # кегль как доля ширины страницы, если известен
     lh: float | None = None  # межстрочный в кеглях (1.0 вплотную, 1.5 полуторный)
 
@@ -82,6 +83,7 @@ class Chunk:
 
 @dataclass
 class ParseResult:
+    sizes: list = field(default_factory=list)
     pages: list = field(default_factory=list)
     chunks: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
@@ -427,7 +429,7 @@ def _clean(text):
     return "\n".join(line.strip() for line in text.split("\n")).strip()
 
 
-def _cell_text(raw_words, bbox):
+def _cell_text(raw_words, bbox, join_wraps=False):
     x0, y0, x1, y1 = bbox
     ws = [w for w in raw_words if x0 <= (w[0] + w[2]) / 2 <= x1 and y0 <= (w[1] + w[3]) / 2 <= y1]
     ws.sort(key=lambda w: (w[1] + w[3]) / 2)
@@ -438,7 +440,11 @@ def _cell_text(raw_words, bbox):
             lines[-1][1].append(w)
         else:
             lines.append([yc, [w]])
-    return " ".join(w[4] for _y, l in lines for w in sorted(l, key=lambda w: w[0])).strip()
+    parts = [" ".join(w[4] for w in sorted(line, key=lambda w: w[0])) for _, line in lines]
+    text = "\n".join(parts)
+    if join_wraps:
+        text = re.sub(r"(?<=[а-яё])-\n(?=[а-яё])", "", text)
+    return text.replace("\n", " ").strip()
 
 
 def _table_rows(table, raw_words):
@@ -468,7 +474,96 @@ def _wmedian(pairs):
     return pairs[-1][0]
 
 
-def _text_page(page, number, continues=False):
+def _ruled_grid(drawings, box, raw, cols):
+    """Узкие залитые полосы PDF задают строки даже без нижней рамки.
+    Используем только непрерывную сетку, совпавшую с найденной таблицей.
+    """
+    sides = {}
+    rules = []
+    for path in drawings:
+        r = path["rect"]
+        if path["type"] != "f" or r.x0 < box.x0 - 6 or r.x1 > box.x1 + 6:
+            continue
+        if 0 < r.width <= 1.2 and r.height >= 4:
+            sides.setdefault((round(r.y0, 1), round(r.y1, 1)), set()).add(round((r.x0 + r.x1) / 2, 1))
+        elif 0 < r.height <= 1.2 and r.width > 4:
+            rules.append(r)
+    bands = []
+    for (top, bottom), xs in sorted(sides.items()):
+        if len(xs) != cols + 1 or abs(min(xs) - box.x0) > 5 or abs(max(xs) - box.x1) > 5:
+            continue
+        if not bands:
+            if not (top <= box.y0 + 2 and bottom > box.y0 and box.y0 - top < 20):
+                continue
+            edges = sorted(xs)
+        elif abs(top - bands[-1][1]) > 1.5 or any(abs(x-y) > 1 for x,y in zip(edges, sorted(xs))):
+            break
+        bands.append((top, bottom))
+    if len(bands) < 2 or bands[-1][1] < box.y1 - 2:
+        return None
+
+    starts = [[0] for _ in range(cols)]
+    for i, (top, _) in enumerate(bands[1:], 1):
+        split = [r for r in rules if abs(r.y1 - top) <= 1.5]
+        if not split:
+            return None
+        for j, (left, right) in enumerate(zip(edges, edges[1:])):
+            if any(r.x0 <= left + 2 and r.x1 >= right - 2 for r in split):
+                starts[j].append(i)
+    rows = [[""] * cols for _ in bands]
+    spans = []
+    for j, indices in enumerate(starts):
+        for first, end in zip(indices, indices[1:] + [len(bands)]):
+            cell = (edges[j], bands[first][0], edges[j+1], bands[end-1][1])
+            rows[first][j] = _cell_text(raw, cell, join_wraps=True)
+            if end - first > 1:
+                spans.append([first, j, end - first])
+    if not any(any(row) for row in rows):
+        return None
+    bounds = pymupdf.Rect(edges[0], bands[0][0], edges[-1], bands[-1][1])
+    widths = [round((b-a) / bounds.width, 5) for a,b in zip(edges, edges[1:])]
+    return {"box": bounds, "rows": rows, "layout": {"widths": widths, "spans": spans}}
+
+
+def _word_single_column(page, raw, tables):
+    """Story рисует границы каждой ячейки Word узкими прямоугольниками.
+    На новой странице первая строка продолжения бывает без верхней линии.
+    """
+    sides = {}
+    bottoms = set()
+    for path in page.get_drawings():
+        if path["type"] != "f" or len(path["items"]) != 1 or path["items"][0][0] != "re":
+            continue
+        r = path["rect"]
+        if 0 < r.width <= 1 and r.height >= 4:
+            sides.setdefault((round(r.y0, 1), round(r.y1, 1)), []).append(r)
+        elif 0 < r.height <= 1 and r.width > 4:
+            bottoms.add((round(r.x0, 1), round(r.x1, 1), round(r.y1, 1)))
+
+    groups = []
+    for (top, bottom), edges in sorted(sides.items()):
+        if len(edges) != 2:
+            continue
+        left, right = sorted(edges, key=lambda r: r.x0)
+        if (round(left.x0, 1), round(right.x1, 1), bottom) not in bottoms:
+            continue
+        cell = pymupdf.Rect(left.x0, top, right.x1, bottom)
+        if any(cell.intersects(t["box"]) for t in tables):
+            continue
+        prev = groups[-1][-1] if groups else None
+        if not prev or abs(prev.y1 - top) > 1 or prev.x0 != cell.x0 or prev.x1 != cell.x1:
+            groups.append([])
+        groups[-1].append(cell)
+
+    for cells in groups:
+        if len(cells) < 2:
+            continue
+        rows = [[_cell_text(raw, cell)] for cell in cells]
+        if any(row[0] for row in rows):
+            tables.append({"box": cells[0] | cells[-1], "rows": rows})
+
+
+def _text_page(page, number, continues=False, word=False):
     rect = page.rect
     W, H = rect.width, rect.height
     raw = page.get_text("words")
@@ -490,6 +585,7 @@ def _text_page(page, number, continues=False):
         found = page.find_tables().tables
     except Exception:
         found = []
+    drawings = None
     for t in found:
         box = pymupdf.Rect(t.bbox)
         if box.width > 0.9 * W and box.height > 0.85 * H:  # рамка листа
@@ -497,6 +593,13 @@ def _text_page(page, number, continues=False):
         if box.y0 >= 0.92 * H:
             tables.append({"box": box, "rows": None})
             continue
+        if not word and not page.rotation and t.col_count >= 2:
+            if drawings is None:
+                drawings = page.get_drawings()
+            grid = _ruled_grid(drawings, box, raw, t.col_count)
+            if grid:
+                tables.append(grid)
+                continue
         rows = [r for r in _table_rows(t, raw) if not _stamp_row(r)]
         if len(rows) >= 2 and max(len(r) for r in rows) >= 2:
             tables.append({"box": box, "rows": rows, "t": t})
@@ -507,7 +610,7 @@ def _text_page(page, number, continues=False):
     real = [t for t in tables if t["rows"]]
     if continues and real:
         low = max(real, key=lambda t: t["box"].y1)
-        if low["box"].y1 < footer_y - 10:
+        if "t" in low and low["box"].y1 < footer_y - 10:
             box = low["box"]
             tail = [w for w in raw if box.x0 - 4 <= (w[0] + w[2]) / 2 <= box.x1 + 4
                     and box.y1 + 1 < (w[1] + w[3]) / 2 < footer_y and w[4].strip()]
@@ -538,6 +641,9 @@ def _text_page(page, number, continues=False):
                     else:
                         low["rows"].append(cells)
                 low["box"] = pymupdf.Rect(box.x0, box.y0, box.x1, min(footer_y, max(w[3] for w in tail) + 2))
+
+    if word:
+        _word_single_column(page, raw, tables)
 
     items = []  # (y, x, text|table, данные)
     spans_all = []  # (вес, кегль, центр) всех горизонтальных кусков
@@ -579,7 +685,7 @@ def _text_page(page, number, continues=False):
                 inside = [(n, sz) for n, sz, c in spans_all if pymupdf.Point(*c) in t["box"]]
                 m = _wmedian(inside)
                 tfs = round(m / W, 5) if m else None
-            items.append((t["box"].y0, t["box"].x0, "table", (t["rows"], tb, tfs)))
+            items.append((t["box"].y0, t["box"].x0, "table", (t["rows"], tb, tfs, t.get("layout"))))
     items.sort(key=lambda i: (round(i[0] / 3), i[1]))
 
     buf, bufs = [], []
@@ -599,17 +705,18 @@ def _text_page(page, number, continues=False):
             bufs.append((payload[1], payload[2], payload[3], payload[4]))
         else:
             flush()
-            pg.blocks.append(Block("table", rows=payload[0], box=payload[1], fs=payload[2]))
+            pg.blocks.append(Block("table", rows=payload[0], box=payload[1], fs=payload[2], layout=payload[3]))
     flush()
     return pg
 
 
-def _extract_pages(path, result, ocr=True):
+def _extract_pages(path, result, ocr=True, word=False):
     doc = pymupdf.open(path)
     try:
         for index, page in enumerate(doc, start=1):
+            result.sizes.append([round(page.rect.width, 1), round(page.rect.height, 1)])
             nxt = doc[index].get_text()[:600].lower() if index < len(doc) else ""
-            pg = _text_page(page, index, continues="продолжение таблицы" in nxt)
+            pg = _text_page(page, index, word=word, continues="продолжение таблицы" in nxt)
             if len(pg.text) >= MIN_TEXT_CHARS:
                 result.pages.append(pg)
                 continue
@@ -811,14 +918,14 @@ def build_chunks(pages):
                     prev.text = "\n".join(" | ".join(r) for r in prev.data)
                     prev.page_to = pg.number
                     if prev.geom is not None and block.box:
-                        prev.geom.append({"page": pg.number, "box": list(block.box), "r0": before, "r1": len(prev.data), "hdr": hdr, "fs": block.fs})
+                        prev.geom.append({"page": pg.number, "box": list(block.box), "r0": before, "r1": len(prev.data), "hdr": hdr, "fs": block.fs, **(block.layout or {})})
                 else:
                     state["tables"] += 1
                     ck = Chunk(section, parent_of(section), caption or f"Таблица {state['tables']}",
                                pg.number, pg.number, "\n".join(" | ".join(r) for r in rows), source,
                                kind="table", data=rows)
                     if block.box:
-                        ck.geom = [{"page": pg.number, "box": list(block.box), "r0": 0, "r1": len(rows), "fs": block.fs}]
+                        ck.geom = [{"page": pg.number, "box": list(block.box), "r0": 0, "r1": len(rows), "fs": block.fs, **(block.layout or {})}]
                     raw.append(ck)
                     num = CAPTION.match(caption).group(1) if caption and CAPTION.match(caption) else ""
                     if num:
@@ -877,9 +984,9 @@ def build_chunks(pages):
     return raw
 
 
-def parse_pdf(path, ocr=True):
+def parse_pdf(path, ocr=True, *, word=False):
     result = ParseResult()
-    _extract_pages(path, result, ocr=ocr)
+    _extract_pages(path, result, ocr=ocr, word=word)
     _strip_noise(result.pages)
     _mark_toc(result.pages)
     result.chunks = build_chunks(result.pages)
@@ -894,7 +1001,7 @@ def render_page_png(path, page_no, width=1100, skew=0.0, ocr_page=False):
     doc = pymupdf.open(path)
     try:
         page = doc[page_no - 1]
-        zoom = width / page.rect.width
+        zoom = min(width / page.rect.width, 4096 / page.rect.height)
         if ocr_page:
             pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), colorspace=pymupdf.csGRAY)
             gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width).copy()
@@ -935,12 +1042,13 @@ def _page_figure_rects(page):
         r = pymupdf.Rect(d["bbox"]) & page.rect
         if r.width >= 40 and r.height >= 30 and r.get_area() < 0.85 * W * H:
             rects.append(r)
+    drawings = page.get_drawings()
     try:
-        tables = [pymupdf.Rect(t.bbox) for t in page.find_tables().tables]
+        tables = [pymupdf.Rect(t.bbox) for t in page.find_tables().tables] if drawings else []
     except Exception:
         tables = []
     keep = []
-    for d in page.get_drawings():
+    for d in drawings:
         r = d["rect"]
         if r.width > 0.85 * W or r.height > 0.85 * H:  # линии рамки листа
             continue
@@ -973,14 +1081,15 @@ def _page_figure_rects(page):
     return out
 
 
-def extract_figures(path, outdir, sources=None):
+def extract_figures(path, outdir, sources=None, numbers=None):
     # картинки документа в png. сканы а4 с текстом не режем, а3 и страницы без текста берём целиком
     sources = sources or {}
     os.makedirs(outdir, exist_ok=True)
     result = []
     doc = pymupdf.open(path)
     try:
-        for number, page in enumerate(doc, start=1):
+        for number in numbers if numbers is not None else range(1, len(doc) + 1):
+            page = doc[number - 1]
             W, H = page.rect.width, page.rect.height
             src = sources.get(number, "text")
             if src == "drawing":

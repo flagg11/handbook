@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS chunks(
     text TEXT, data TEXT, edited INTEGER DEFAULT 0, geom TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_window ON chunks(doc_id,page,page_to);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(body, title, tokenize='unicode61 remove_diacritics 2');
 """
 
@@ -513,11 +514,18 @@ def delete_document(doc_id):
         _drop_doc_rows(con, doc_id)
 
 
-def document_chunks(doc_id):
+def document_chunks(doc_id, span=None, chunk_id=None):
+    sql = ("SELECT id, seq, section, parent, title, page, page_to, source, kind, text, data, edited, geom "
+           "FROM chunks WHERE doc_id=?")
+    params = [doc_id]
+    if span:
+        sql += " AND page<=? AND coalesce(page_to,page)>=?"
+        params.extend(reversed(span))
+    if chunk_id is not None:
+        sql += " AND id=?"
+        params.append(chunk_id)
     with connect() as con:
-        rows = [dict(r) for r in con.execute(
-            "SELECT id, seq, section, parent, title, page, page_to, source, kind, text, data, edited, geom FROM chunks "
-            "WHERE doc_id=? ORDER BY seq", (doc_id,))]
+        rows = [dict(r) for r in con.execute(sql + " ORDER BY seq", params)]
     for r in rows:
         r["data"] = json.loads(r["data"]) if r["data"] else None
         r["geom"] = json.loads(r["geom"]) if r["geom"] else None
@@ -537,6 +545,7 @@ def _rescale_geom(raw, n_rows):
         return raw
     prev = 0
     for i, g in enumerate(segs):
+        g.pop("spans", None)  # после изменения числа строк старые объединения недействительны
         end = n_rows if i == len(segs) - 1 else max(prev, min(n_rows, round(g["r1"] * n_rows / total)))
         g["r0"], g["r1"] = prev, end
         prev = end
@@ -599,12 +608,21 @@ def _norm_tok(t):
     return re.sub(r"[^0-9a-zа-я]", "", t.lower().replace("ё", "е"))
 
 
-def chunk_anchors(doc_id):
+def viewer_words(doc_id, span=None):
+    sql = "SELECT page, words FROM pages WHERE doc_id=?"
+    params = [doc_id]
+    if span:
+        sql += " AND page BETWEEN ? AND ?"
+        params.extend(span)
     with connect() as con:
-        pages = {r["page"]: json.loads(r["words"]) for r in
-                 con.execute("SELECT page, words FROM pages WHERE doc_id=?", (doc_id,))}
-        chunks = [dict(r) for r in con.execute(
-            "SELECT id, page, page_to, kind, text FROM chunks WHERE doc_id=? ORDER BY seq", (doc_id,))]
+        return {r["page"]: json.loads(r["words"]) for r in con.execute(sql, params)}
+
+
+def chunk_anchors(doc_id, chunks=None, pages=None):
+    if pages is None:
+        pages = viewer_words(doc_id)
+    if chunks is None:
+        chunks = document_chunks(doc_id)
     norm_pages = {p: [_norm_tok(w[0]) for w in ws] for p, ws in pages.items()}
     out, cursor_page, cursor = {}, None, 0
     for c in chunks:
@@ -642,20 +660,20 @@ def chunk_anchors(doc_id):
 
 
 # поиск
-def segment_ys(doc_id):
-    # где на странице стоят куски фрагментов: {id: [(y0, y1) | None]}
-    with connect() as con:
-        pages = {r["page"]: json.loads(r["words"]) for r in
-                 con.execute("SELECT page, words FROM pages WHERE doc_id=?", (doc_id,))}
-        chunks = [dict(r) for r in con.execute(
-            "SELECT id, text, geom FROM chunks WHERE doc_id=? AND kind!='table' AND geom IS NOT NULL ORDER BY seq", (doc_id,))]
+def segment_ys(doc_id, chunks=None, pages=None):
+    if pages is None:
+        pages = viewer_words(doc_id)
+    if chunks is None:
+        chunks = document_chunks(doc_id)
     toks_of = {p: [_norm_tok(w[0]) for w in ws] for p, ws in pages.items()}
     cursor = {}
     out = {}
     for c in chunks:
+        if c["kind"] == "table" or not c["geom"]:
+            continue
         lines = [l for l in (c["text"] or "").split("\n") if l.strip()]
         res = []
-        for g in json.loads(c["geom"]):
+        for g in c["geom"] or []:
             ws, toks = pages.get(g["page"]), toks_of.get(g["page"])
             seg = lines[g["r0"]:g["r1"]]
             seg_toks = [t for t in (_norm_tok(x) for x in re.split(r"\s+", " ".join(seg))) if t]
@@ -1129,7 +1147,11 @@ def find_in_doc(doc_id, query, chunk_id=None):
             chunk = dict(row) if row else None
         all_chunks = [dict(r) for r in con.execute(
             "SELECT id, page, page_to, text, title FROM chunks WHERE doc_id=? ORDER BY seq", (doc_id,))]
-    chunk_sets = {c["id"]: set(stems(c["text"] + " " + (c["title"] or ""))) for c in all_chunks}
+    candidates = {}
+    chunk_sets = {}
+    for c in all_chunks:
+        for page in range(c["page"], (c["page_to"] or c["page"]) + 1):
+            candidates.setdefault(page, []).append(c)
     words, tokens = _page_tokens(rows)
 
     spans = []  # каждое совпадение - список индексов слов
@@ -1192,7 +1214,10 @@ def find_in_doc(doc_id, query, chunk_id=None):
             ctx_from, ctx_to = max(0, sp[0] - 6), min(len(words), sp[-1] + 7)
             context = " ".join(words[k][1][0] for k in range(ctx_from, ctx_to))
             ctx = set(stems(context))
-            cand = [c for c in all_chunks if c["page"] <= page <= (c["page_to"] or c["page"])]
+            cand = candidates.get(page, [])
+            for c in cand:
+                if c["id"] not in chunk_sets:
+                    chunk_sets[c["id"]] = set(stems(c["text"] + " " + (c["title"] or "")))
             best_c = max(cand, key=lambda c: len(chunk_sets[c["id"]] & ctx), default=None)
             hits.append({"page": page, "boxes": [b["b"] for b in boxes], "word": sp[0], "context": context,
                          "chunk": best_c["id"] if best_c else None})

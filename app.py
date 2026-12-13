@@ -12,8 +12,17 @@ from concurrent.futures import ThreadPoolExecutor
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
+from pathlib import Path
+import settings
+
+try:
+    CONFIG = settings.load(Path(__file__).resolve().parent)
+except (settings.ConfigError, OSError) as exc:
+    raise SystemExit(f"Ошибка конфигурации Handbook: {exc}") from None
+
 import classify
 import docparse
+import viewer_cache
 import docxconv
 import exportdoc
 import searchindex as index
@@ -38,16 +47,13 @@ _booted = False
 
 
 # доступ
-HOST = os.environ.get("HANDBOOK_HOST", "127.0.0.1")
-PORT = int(os.environ.get("HANDBOOK_PORT", "5000"))
-ACCESS_USER = os.environ.get("HANDBOOK_USER", "handbook")
-ACCESS_PASSWORD = os.environ.get("HANDBOOK_PASSWORD", "")  # если задан - включается пароль (basic)
+HOST, PORT = CONFIG.host, CONFIG.port
+ACCESS_USER, ACCESS_PASSWORD = CONFIG.user, CONFIG.password
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
-EXTRA_HOSTS = {h.strip().lower() for h in os.environ.get("HANDBOOK_ALLOWED_HOSTS", "").split(",") if h.strip()}
-
-
-def _is_loopback_bind(host):
-    return host in ("127.0.0.1", "localhost", "::1")
+EXTRA_HOSTS = CONFIG.allowed
+if CONFIG.network and not CONFIG.auth:
+    print("Handbook доступен по сети без авторизации. Пользователи, имеющие сетевой доступ к приложению, "
+          "могут получить доступ к документации и доступным операциям.", flush=True)
 
 
 def _host_ok(host_header):
@@ -204,10 +210,15 @@ def ingest(doc_id):
             index.set_hash(doc_id, _sha256_file(doc["path"]))
         except OSError:
             pass
-        result = docparse.parse_pdf(pdf_path(doc))
+        source = pdf_path(doc)
+        result = docparse.parse_pdf(source, word=doc["path"].lower().endswith(".docx"))
         classify.forget(doc_id)
         shutil.rmtree(os.path.join(PAGES_DIR, doc_id), ignore_errors=True)
         shutil.rmtree(os.path.join(FIGS_DIR, doc_id), ignore_errors=True)
+        try:
+            viewer_cache.sizes(doc, source, (PAGES_DIR, FIGS_DIR), result.sizes)
+        except OSError:
+            pass  # производный кеш не должен мешать индексации
         index.index_document(doc_id, result.pages, result.chunks)
         tables = sum(1 for c in result.chunks if c.kind == "table")
         index.finish_document(doc_id, len(result.pages), result.ocr_pages, tables,
@@ -283,9 +294,9 @@ def _guard():
         origin = request.headers.get("Origin")
         if origin and urllib.parse.urlparse(origin).netloc.lower() != request.host.lower():
             return _error("Запрос с другого сайта отклонён", 403)
-    if ACCESS_PASSWORD:
+    if CONFIG.auth:
         auth = request.authorization
-        ok = bool(auth and hmac.compare_digest((auth.username or "").encode(), ACCESS_USER.encode())
+        ok = bool(auth and auth.type == "basic" and hmac.compare_digest((auth.username or "").encode(), ACCESS_USER.encode())
                   and hmac.compare_digest((auth.password or "").encode(), ACCESS_PASSWORD.encode()))
         if not ok:
             return Response("Нужен пароль", 401, {"WWW-Authenticate": 'Basic realm="Handbook", charset="UTF-8"'})
@@ -546,21 +557,69 @@ def inbox_autosort():
     return jsonify({"moved": moved, "left": left})
 
 
+def _viewer_chunks(doc_id, span=None):
+    chunks = index.document_chunks(doc_id, span)
+    words = index.viewer_words(doc_id, span)
+    anchors = index.chunk_anchors(doc_id, chunks, words)
+    for c in chunks:
+        a = anchors.get(c["id"])
+        c["y"], c["y1"] = a if a else (None, None)
+    seg_ys = index.segment_ys(doc_id, chunks, words)
+    for c in chunks:
+        for g, yy in zip(c.get("geom") or [], seg_ys.get(c["id"], [])):
+            if yy and "box" not in g:
+                g["y0"], g["y1"] = yy
+    return chunks
+
+
+@app.get("/api/docs/<doc_id>/meta")
+def viewer_meta(doc_id):
+    doc = index.get_document(doc_id)
+    if not doc:
+        abort(404)
+    info = doc_to_json(doc)
+    with index.connect() as con:
+        info["empty_pages"] = con.execute(
+            "SELECT count(*) FROM pages WHERE doc_id=? AND source='empty'", (doc_id,)).fetchone()[0]
+        info["edits"] = con.execute(
+            "SELECT count(*) FROM chunks WHERE doc_id=? AND edited=1", (doc_id,)).fetchone()[0]
+        target = con.execute("SELECT page FROM chunks WHERE doc_id=? AND id=?",
+                             (doc_id, request.args.get("chunk", type=int))).fetchone()
+    sizes = []
+    try:
+        sizes = viewer_cache.sizes(doc, pdf_path(doc), (PAGES_DIR, FIGS_DIR))
+    except Exception:
+        info["warnings"].append("Не удалось прочитать размеры оригинала")
+    return jsonify(doc=info, sizes=sizes, target=target[0] if target else 1)
+
+
+@app.get("/api/docs/<doc_id>/window")
+def viewer_window(doc_id):
+    doc = index.get_document(doc_id)
+    if not doc:
+        abort(404)
+    first, last = (request.args.get(k, type=int) for k in ("first", "last"))
+    if not first or not last or not (1 <= first <= last <= doc["pages"]) or last - first >= 8:
+        return _error("Укажите диапазон от 1 до 8 страниц в пределах документа")
+    chunks = _viewer_chunks(doc_id, (first, last))
+    figures = []
+    try:
+        path = pdf_path(doc)
+        for n in range(first, last + 1):
+            info = index.page_info(doc_id, n)
+            if info:
+                figures.extend(viewer_cache.figures(doc, path, n, info["source"], (PAGES_DIR, FIGS_DIR)))
+    except Exception:
+        return jsonify(chunks=chunks, figures=figures, warning="Не удалось загрузить рисунки")
+    return jsonify(chunks=chunks, figures=figures)
+
+
 @app.route("/api/docs/<doc_id>")
 def doc_details(doc_id):
     doc = index.get_document(doc_id)
     if doc is None:
         abort(404)
-    chunks = index.document_chunks(doc_id)
-    anchors = index.chunk_anchors(doc_id)
-    for c in chunks:
-        a = anchors.get(c["id"])
-        c["y"], c["y1"] = a if a else (None, None)
-    seg_ys = index.segment_ys(doc_id)
-    for c in chunks:
-        for g, yy in zip(c.get("geom") or [], seg_ys.get(c["id"], [])):
-            if yy and "box" not in g:
-                g["y0"], g["y1"] = yy
+    chunks = _viewer_chunks(doc_id)
     sizes, figures = [], []
     if os.path.exists(doc["path"]):
         sizes = docparse.page_sizes(pdf_path(doc))
@@ -596,7 +655,7 @@ def doc_figure(doc_id, name):
     path = os.path.join(FIGS_DIR, doc_id, name)
     if not os.path.exists(path):
         abort(404)
-    return send_file(path, mimetype="image/png", max_age=3600)
+    return send_file(path, mimetype="image/png", max_age=0)
 
 
 @app.route("/api/docs/<doc_id>/export.docx")
@@ -628,7 +687,7 @@ def chunk_update(chunk_id):
     except ValueError as exc:
         return _error(str(exc))
     classify.forget(doc_id)
-    chunk = next(c for c in index.document_chunks(doc_id) if c["id"] == chunk_id)
+    chunk = index.document_chunks(doc_id, chunk_id=chunk_id)[0]
     return jsonify(chunk)
 
 
@@ -637,7 +696,12 @@ def doc_find(doc_id):
     if index.get_document(doc_id) is None:
         abort(404)
     chunk = request.args.get("chunk", type=int)
-    return jsonify(index.find_in_doc(doc_id, request.args.get("q", ""), chunk_id=chunk))
+    result = index.find_in_doc(doc_id, request.args.get("q", ""), chunk_id=chunk)
+    if request.args.get("compact") == "1":
+        for hit in result["hits"]:
+            hit.pop("context", None)
+            hit.pop("word", None)
+    return jsonify(result)
 
 
 @app.route("/api/docs/<doc_id>/page/<int:page_no>.png")
@@ -648,16 +712,13 @@ def doc_page_image(doc_id, page_no):
     info = index.page_info(doc_id, page_no)
     if info is None:
         abort(404)
-    cache = os.path.join(PAGES_DIR, doc_id, f"{page_no}.png")
-    if not os.path.exists(cache):
-        png, _w, _h = docparse.render_page_png(pdf_path(doc), page_no, width=1100, skew=info["skew"],
-                                                ocr_page=info["source"] == "ocr")
-        os.makedirs(os.path.dirname(cache), exist_ok=True)
-        with open(cache, "wb") as fh:
-            fh.write(png)
-    resp = send_file(cache, mimetype="image/png")
-    resp.headers["Cache-Control"] = "private, max-age=3600"
-    return resp
+    width = request.args.get("width", 1100, type=int)
+    width = 1100 if width <= 1100 else 1600 if width <= 1600 else 2200
+    data = viewer_cache.image(doc, pdf_path(doc), page_no, info, width, (PAGES_DIR, FIGS_DIR))
+    resp = Response(data, mimetype="image/png")
+    resp.add_etag()
+    resp.headers["Cache-Control"] = "private, no-cache"
+    return resp.make_conditional(request)
 
 
 @app.route("/api/search")
@@ -812,7 +873,22 @@ def serve_file(doc_id):
 
 
 if __name__ == "__main__":
-    if not _is_loopback_bind(HOST) and not ACCESS_PASSWORD:
-        raise SystemExit("Сервер открыт для сети (HANDBOOK_HOST=" + HOST + "), но пароль не задан. "
-                         "Задайте HANDBOOK_PASSWORD или слушайте только этот компьютер (HANDBOOK_HOST=127.0.0.1).")
-    app.run(host=HOST, port=PORT, debug=False, use_reloader=False)
+    import webbrowser
+    from werkzeug.serving import make_server
+
+    try:
+        server = make_server(HOST, PORT, app, threaded=True)
+    except (OSError, SystemExit, ValueError):
+        raise SystemExit("Не удалось запустить Handbook. Проверьте HANDBOOK_HOST и свободен ли HANDBOOK_PORT.") from None
+    address = f"[{HOST}]" if ":" in HOST else HOST
+    print(f"Handbook слушает {address}:{PORT}", flush=True)
+    print("Сетевой доступ:", "включён" if CONFIG.network else "отключён")
+    print("Авторизация:", "включена" if CONFIG.auth else "отключена")
+    if CONFIG.network:
+        print("Разрешённые сетевые имена и адреса:", ", ".join(sorted(EXTRA_HOSTS)) or "укажите HANDBOOK_ALLOWED_HOSTS")
+    else:
+        print(f"Локальный адрес: http://{address}:{PORT}/")
+    if not CONFIG.network and not CONFIG.no_browser:
+        threading.Timer(0.5, webbrowser.open, args=(f"http://{address}:{PORT}/",)).start()
+    print("OCR:", docparse.ocr_status().get("engine") or "недоступен", flush=True)
+    server.serve_forever()
