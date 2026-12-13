@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{{ app_name }}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
 </head>
 <body>
 <div class="shell">
@@ -53,7 +54,7 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 4v11M12 4l-4.5 4.5M12 4l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
             Загрузить
           </button>
-          <input type="file" id="fileInput" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx" multiple hidden>
+          <input type="file" id="fileInput" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,.xlsx,.csv,.txt" multiple hidden>
         </div>
       </div>
       <div class="toolbar-info" id="toolbarInfo"></div>
@@ -64,7 +65,7 @@
         </div>
         <div id="fileRows"></div>
       </div>
-      <div class="dropzone-hint" id="dropHint" hidden>Отпустите, чтобы загрузить PDF</div>
+      <div class="dropzone-hint" id="dropHint" hidden>Отпустите, чтобы загрузить документы</div>
     </main>
   </div>
 </div>
@@ -73,6 +74,7 @@
 <div id="dialogHost"></div>
 <div class="toast" id="toast" hidden></div>
 
+<script src="{{ url_for('static', filename='js/workspace.js') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

@@ -73,18 +73,37 @@ def connect():
 
 def init_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    con = sqlite3.connect(DB_PATH)
-    ver = con.execute("PRAGMA user_version").fetchone()[0]
-    con.close()
-    if ver not in (0, SCHEMA_VERSION):  # старая схема - пересоздаём
-        for suffix in ("", "-wal", "-shm"):
+    with connect() as con:
+        ver = con.execute("PRAGMA user_version").fetchone()[0]
+        if ver not in (0, SCHEMA_VERSION):
+            raise RuntimeError("Неподдерживаемая версия индекса. База оставлена без изменений.")
+        if (con.execute("SELECT 1 FROM sqlite_master WHERE name='docs'").fetchone()
+                and not con.execute("SELECT 1 FROM sqlite_master WHERE name='hb_jobs'").fetchone()):
+            backup = DB_PATH + ".before-workspace-" + str(time.time_ns()) + ".bak"
+            dst = sqlite3.connect(backup)
             try:
-                os.remove(DB_PATH + suffix)
-            except OSError:
-                pass
+                con.backup(dst)
+                if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise RuntimeError("Ошибка проверки резервной копии")
+            finally:
+                dst.close()
     with connect() as con:
         con.execute("PRAGMA journal_mode=WAL")
-        con.executescript(SCHEMA)
+        con.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + """
+            CREATE TABLE IF NOT EXISTS hb_jobs(doc_id TEXT PRIMARY KEY, state TEXT, options TEXT,
+                error TEXT DEFAULT '', updated REAL, attempts INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS hb_edits(id INTEGER PRIMARY KEY, doc_id TEXT, chunk_id INTEGER,
+                page INTEGER, kind TEXT, original TEXT, revised TEXT, state TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+            CREATE INDEX IF NOT EXISTS edits_doc ON hb_edits(doc_id, state);
+            CREATE TABLE IF NOT EXISTS hb_sheets(doc_id TEXT, page INTEGER, name TEXT, rows INTEGER,
+                cols INTEGER, merges TEXT, PRIMARY KEY(doc_id,page));
+            CREATE TABLE IF NOT EXISTS hb_links(doc_id TEXT, page INTEGER, label TEXT, section TEXT,
+                UNIQUE(doc_id,page,label,section));
+            CREATE TABLE IF NOT EXISTS hb_terms(term TEXT PRIMARY KEY, meaning TEXT);
+            CREATE INDEX IF NOT EXISTS grid_rows ON chunks(doc_id,page,cast(section AS integer));
+            CREATE INDEX IF NOT EXISTS chunks_sequence ON chunks(doc_id,seq);
+            CREATE INDEX IF NOT EXISTS chunks_section ON chunks(doc_id,section);
+            """)
         cols = [r[1] for r in con.execute("PRAGMA table_info(chunks)")]
         if "geom" not in cols:  # база от старой версии (без геометрии таблиц)
             con.execute("ALTER TABLE chunks ADD COLUMN geom TEXT")
@@ -454,9 +473,10 @@ def rename_document(doc_id, name):
         raise ValueError("Недопустимое имя файла")
     with connect() as con:
         row = con.execute("SELECT name FROM docs WHERE id=?", (doc_id,)).fetchone()
-        if not name.lower().endswith((".pdf", ".docx")):
+        from sheets import FORMATS
+        if not name.lower().endswith(FORMATS):
             old = os.path.splitext(row["name"] if row else "")[1].lower()
-            name += old if old in (".pdf", ".docx") else ".pdf"
+            name += old if old in FORMATS else ".pdf"
         con.execute("UPDATE docs SET name=? WHERE id=?", (name, doc_id))
 
 
@@ -464,21 +484,25 @@ def index_document(doc_id, pages, chunks):
     with _lock, connect() as con:
         _drop_chunks(con, doc_id)
         con.execute("DELETE FROM pages WHERE doc_id=?", (doc_id,))
-        for pg in pages:
-            words = [[w.text, round(w.x0, 4), round(w.y0, 4), round(w.x1, 4), round(w.y1, 4)] for w in pg.words]
-            con.execute("INSERT INTO pages(doc_id, page, source, skew, words) VALUES (?,?,?,?,?)",
-                        (doc_id, pg.number, pg.source, pg.skew, json.dumps(words, ensure_ascii=False)))
-        for seq, c in enumerate(chunks):
-            cur = con.execute(
-                "INSERT INTO chunks(doc_id, seq, section, parent, title, page, page_to, source, kind, text, data, geom) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (doc_id, seq, c.section, c.parent, c.title, c.page, c.page_to, c.source, c.kind, c.text,
-                 json.dumps(c.data, ensure_ascii=False) if c.data else None,
-                 json.dumps(c.geom, ensure_ascii=False) if c.geom else None))
-            # номер пункта кладём в индекс, чтобы «2.5.2.2» тоже находилось
-            title_idx = _index_text(f"{c.section or ''} {c.title}")
-            con.execute("INSERT INTO chunks_fts(rowid, body, title) VALUES (?,?,?)",
-                        (cur.lastrowid, _index_text(c.text), title_idx))
+        insert_rows(con, doc_id, pages, chunks)
+
+
+def insert_rows(con, doc_id, pages, chunks, start=0):
+    for pg in pages:
+        words = [[w.text, round(w.x0, 4), round(w.y0, 4), round(w.x1, 4), round(w.y1, 4)] for w in pg.words]
+        con.execute("INSERT INTO pages(doc_id, page, source, skew, words) VALUES (?,?,?,?,?)",
+                    (doc_id, pg.number, pg.source, pg.skew, json.dumps(words, ensure_ascii=False)))
+    for seq, c in enumerate(chunks, start):
+        cur = con.execute(
+            "INSERT INTO chunks(doc_id, seq, section, parent, title, page, page_to, source, kind, text, data, geom) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (doc_id, seq, c.section, c.parent, c.title, c.page, c.page_to, c.source, c.kind, c.text,
+             json.dumps(c.data, ensure_ascii=False) if c.data else None,
+             json.dumps(c.geom, ensure_ascii=False) if c.geom else None))
+        # номер пункта кладём в индекс, чтобы «2.5.2.2» тоже находилось
+        title_idx = _index_text(f"{c.section or ''} {c.title}")
+        con.execute("INSERT INTO chunks_fts(rowid, body, title) VALUES (?,?,?)",
+                    (cur.lastrowid, _index_text(c.text), title_idx))
 
 
 def finish_document(doc_id, pages, ocr_pages, tables, chunks, chars, warnings):
@@ -506,6 +530,9 @@ def _drop_doc_rows(con, doc_id):
     con.execute("UPDATE docs SET superseded_by=NULL WHERE superseded_by=?", (doc_id,))  # заменявший файл удалён - прежний снова актуален
     _drop_chunks(con, doc_id)
     con.execute("DELETE FROM pages WHERE doc_id=?", (doc_id,))
+    con.execute("DELETE FROM meta WHERE key=?",("refs:"+doc_id,))
+    for table in ("hb_sheets", "hb_links", "hb_jobs", "hb_edits"):
+        con.execute(f"DELETE FROM {table} WHERE doc_id=?", (doc_id,))
     con.execute("DELETE FROM docs WHERE id=?", (doc_id,))
 
 
@@ -558,6 +585,8 @@ def update_chunk(chunk_id, text=None, rows=None):
         row = con.execute("SELECT * FROM chunks WHERE id=?", (chunk_id,)).fetchone()
         if not row:
             raise LookupError("Фрагмент не найден")
+        if row["kind"] == "grid":
+            raise ValueError("Таблица открыта только для чтения")
         if row["kind"] == "table":
             if not isinstance(rows, list) or not all(isinstance(r, list) for r in rows):
                 raise ValueError("Ожидается таблица: список строк")
@@ -579,11 +608,19 @@ def update_chunk(chunk_id, text=None, rows=None):
             geom = _rescale_geom(row["geom"], len([l for l in new_text.split("\n") if l.strip()]))
         if len(new_text) > 20000:
             raise ValueError("Слишком длинный текст")
+        snapshot = lambda text, data, geom: json.dumps([text, data, geom], ensure_ascii=False)
+        old = con.execute("SELECT original FROM hb_edits WHERE chunk_id=? AND state='active'", (chunk_id,)).fetchone()
+        original = old[0] if old else snapshot(row["text"], row["data"], row["geom"])
+        con.execute("UPDATE hb_edits SET state='history' WHERE chunk_id=? AND state='active'", (chunk_id,))
+        con.execute("INSERT INTO hb_edits(doc_id,chunk_id,page,kind,original,revised,state) VALUES(?,?,?,?,?,?,'active')",
+                    (row["doc_id"], chunk_id, row["page"], row["kind"], original, snapshot(new_text,data,geom)))
         con.execute("UPDATE chunks SET text=?, data=?, geom=?, edited=1 WHERE id=?", (new_text, data, geom, chunk_id))
         title_idx = _index_text(f"{row['section'] or ''} {row['title']}")
         con.execute("DELETE FROM chunks_fts WHERE rowid=?", (chunk_id,))
         con.execute("INSERT INTO chunks_fts(rowid, body, title) VALUES (?,?,?)",
                     (chunk_id, _index_text(new_text), title_idx))
+        from intelligence import extract
+        extract(con,row["doc_id"])
         return row["doc_id"]
 
 
@@ -1013,9 +1050,9 @@ def _clearly_better(orig, fixed):
     return fixed["results"][0]["score"] >= orig["results"][0]["score"] + 2.0
 
 
-def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False):
+def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, allowed_doc=None, accept=None):
     query = (query or "").strip()
-    if not query:
+    if not query and not accept:
         return {"query": query, "total": 0, "results": []}
     terms = _query_terms(query)
     results, seen = [], set()
@@ -1030,8 +1067,13 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False):
         if allowed is not None:
             docs = {k: v for k, v in docs.items() if v["folder"] in allowed}
 
+        if allowed_doc:
+            docs = {k:v for k,v in docs.items() if allowed_doc(v)}
+
         def add(row, kind, score, terms_for_snippet):
             if row["id"] in seen or row["doc_id"] not in docs:
+                return
+            if accept and not accept(row,docs[row["doc_id"]]):
                 return
             seen.add(row["id"])
             d = docs[row["doc_id"]]
@@ -1039,7 +1081,26 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False):
                 snippet = _table_snippet(json.loads(row["data"]), terms_for_snippet)
             else:
                 snippet = _snippet(row["text"], terms_for_snippet)
+            location = {}
+            if row["kind"]=="grid":
+                from openpyxl.utils import get_column_letter
+                cells = json.loads(row["data"])
+                words = [x[1] for x in terms_for_snippet]
+                col,v,f = max(cells,key=lambda x: sum(any(matches(t,w) for t in stems(x[1]+" "+x[2])) for w in words))
+                location = dict(row=int(row["section"]),col=col,address=get_column_letter(col)+row["section"])
+                header = con.execute("SELECT data,section FROM chunks WHERE doc_id=? AND page=? ORDER BY cast(section AS integer) LIMIT 1",
+                                     (row["doc_id"],row["page"])).fetchone()
+                names = {i:x for i,x,_ in json.loads(header[0])} if header and header[1]!=row["section"] and all(x and not formula and not x.isnumeric() for _,x,formula in json.loads(header[0])) else {}
+                pos = next(i for i,cell in enumerate(cells) if cell[0]==col)
+                context = " · ".join(((names.get(i,"")[:48]+": ") if names.get(i) else "")+(x or formula)[:96]
+                                     for i,x,formula in cells[max(0,pos-1):pos+2] if i!=col)
+                snippet = _snippet((v+" "+f).strip() or row["text"],terms_for_snippet)
+                if names.get(col):
+                    snippet = html.escape(names[col][:64])+": "+snippet
+                if context:
+                    snippet += " · "+html.escape(context)
             results.append({
+                **location,
                 "chunk_id": row["id"], "doc_id": d["id"], "doc_name": d["name"], "folder": d["folder"],
                 "folder_path": folder_path(d["folder"], fmap),
                 "section": row["section"], "parent": row["parent"], "title": row["title"],
@@ -1049,11 +1110,19 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False):
                 "superseded": bool(d.get("superseded_by")), "term": term_state(d),
             })
 
+        if accept and not terms:
+            for d in docs.values():
+                for row in con.execute("SELECT * FROM chunks WHERE doc_id=? ORDER BY seq",(d['id'],)):
+                    if accept(row,d):
+                        add(row,'text',1,[])
+                        break
+                if len(results)>=limit:
+                    break
         # запрос - номер пункта («2.5.2.2»)
         if SECTION_RE.match(query):
             num = query.rstrip(".")
             rows = con.execute(
-                "SELECT * FROM chunks WHERE section = ? OR section LIKE ? ORDER BY (section = ?) DESC, seq LIMIT 40",
+                "SELECT * FROM chunks WHERE kind!='grid' AND (section = ? OR section LIKE ?) ORDER BY (section = ?) DESC, seq LIMIT 40",
                 (num, num + ".%", num)).fetchall()
             for r in rows:
                 add(r, "section", 100 - len(r["section"]), [])
@@ -1068,7 +1137,7 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False):
                     first = con.execute("SELECT * FROM chunks WHERE doc_id=? ORDER BY seq LIMIT 1", (d["id"],)).fetchone()
                     if first is not None:
                         add(first, "name", 7, [])
-                    elif ("doc:" + d["id"]) not in seen:  # скан без текста: блоков нет, ищем по названию
+                    elif not accept and ("doc:" + d["id"]) not in seen:  # скан без текста: блоков нет, ищем по названию
                         seen.add("doc:" + d["id"])
                         results.append({
                             "chunk_id": None, "doc_id": d["id"], "doc_name": d["name"], "folder": d["folder"],
@@ -1087,10 +1156,12 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False):
                     rows = con.execute(
                         "SELECT c.*, bm25(chunks_fts, 1.0, 3.0) AS rank FROM chunks_fts "
                         "JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ? "
-                        "ORDER BY rank LIMIT 120", (_match_expr(terms, op),)).fetchall()
+                        "ORDER BY rank LIMIT ?", (_match_expr(terms, op), -1 if accept else 120))
                 except sqlite3.OperationalError:
                     rows = []
                 for r in rows:
+                    if accept and len(results)>=limit*3:
+                        break
                     n = len(r["text"])
                     # короткие заголовки без текста не должны обгонять сам пункт
                     length = min(n, 300) / 300 * 2 - (1.5 if n < 60 else 0)
@@ -1290,5 +1361,5 @@ def st_retag_folder(old, new):
 
 def reset_all():
     with _lock, connect() as con:
-        for t in ("chunks_fts", "chunks", "pages", "docs", "folders", "meta"):
+        for t in ("chunks_fts", "chunks", "pages", "docs", "folders", "meta", "hb_jobs", "hb_links", "hb_sheets", "hb_edits"):
             con.execute(f"DELETE FROM {t}")

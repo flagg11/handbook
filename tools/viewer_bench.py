@@ -14,6 +14,7 @@ import app as hb
 import pymupdf
 import docx
 
+hb.UPLOAD_DIR = str(base/'uploads')
 hb.PAGES_DIR, hb.FIGS_DIR, hb.CONV_DIR = [str(base/k) for k in ('pages','figs','conv')]
 hb.index.init_db()
 hb.index.seed_folders(hb.classify.FOLDER_TREE)
@@ -164,6 +165,35 @@ if '--ocr' in sys.argv:
     assert any('оборудования' in c['text'].lower() for c in page['chunks'])
     assert measure('/api/docs/ocr/find?q=оборудования')['hits'][0]['page']==2
     assert client.get('/api/docs/ocr/page/2.png').status_code==200
+
+if '--workspace' in sys.argv:
+    import openpyxl
+    book = openpyxl.Workbook()
+    book.active.append(['Код', 'Значение'])
+    sheet = book.create_sheet('Контроль')
+    for n in range(1,10001):
+        sheet.append([n,'Техосмотр компрессора' if n==9001 else 'Данные',f'=A{n}*2'])
+    path = base/'ТК-146.xlsx'
+    book.save(path)
+    hb.index.add_document('grid',hb.index.INBOX,path.name,str(path),path.stat().st_size,'Test')
+    started = perf_counter()
+    hb.ingest('grid')
+    print("Excel indexing, seconds",round(perf_counter()-started,2),flush=True)
+    assert hb.index.get_document('grid')['status']=='indexed'
+    assert len(measure('/api/docs/grid/grid?sheet=2&row=9000')['cells'])==180
+    assert measure('/api/search?q=техосмотр%20type:xlsx')['results'][0]['address']=='B9001'
+    if '--ocr' in sys.argv:
+        before = hb.index.document_chunks('ocr')
+        for n in (1,2):
+            c = next(x for x in before if x['page']==n)
+            hb.index.update_chunk(c['id'],text=c['text']+' проверкамаркера')
+        hb.ingest('ocr',{'span':[2,2]})
+        after = hb.index.document_chunks('ocr')
+        assert [x['id'] for x in before if x['page']!=2]==[x['id'] for x in after if x['page']!=2]
+        assert [x['id'] for x in before if x['page']==2]!=[x['id'] for x in after if x['page']==2]
+        assert len(measure('/api/docs/ocr/find?q=проверкамаркера')['hits'])==2
+        assert sum(x['edited'] for x in after)==2
+        print("Partial OCR and manual edits OK",flush=True)
 
 if '--serve' in sys.argv:
     hb.app.run(port=51240, use_reloader=False)

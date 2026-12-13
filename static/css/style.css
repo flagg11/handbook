@@ -29,6 +29,11 @@ button,input,textarea,select{font-family:inherit; font-size:inherit; color:inher
 button{cursor:pointer;}
 [hidden]{display:none !important;}
 ::selection{background:var(--accent-soft);}
+#vParse::selection,#vParse *::selection,.gridView::selection,.gridView *::selection{
+  background-color:#1749ad;
+  color:#fff;
+  text-shadow:none;
+}
 .shell{height:100%; display:flex; flex-direction:column;}
 
 /* ---- верхняя панель ---- */

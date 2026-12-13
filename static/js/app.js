@@ -85,7 +85,7 @@ const docsUnder = (fid) => { const set = fid ? descendantsOf(fid) : null; return
 async function reparseDocRow(d) {
   if (d.status === 'processing') { toast('Файл уже обрабатывается'); return; }
   const ok = await dialog({ title: 'Перераспознать файл?', ok: 'Перераспознать',
-    bodyHtml: `<p style="margin:0;line-height:1.5">«${esc(d.name)}» будет разобран заново текущей версией распознавания. Ручные правки текста в этом файле будут потеряны. Файл в папке не меняется.</p>` });
+    bodyHtml: `<p style="margin:0;line-height:1.5">«${esc(d.name)}» будет разобран заново текущей версией распознавания. Правки сохранятся, спорные совпадения попадут в историю. Файл в папке не меняется.</p>` });
   if (!ok) return;
   try { await api('POST', `/api/docs/${d.id}/reparse`); await refresh({ quiet: true }); toast('Файл поставлен на распознавание'); }
   catch (e) { toast(e.message, true); }
@@ -95,7 +95,7 @@ async function reparseFolder(fid, name) {
   if (!n) { toast('Здесь нет файлов для перераспознавания'); return; }
   const where = fid ? `в папке «${esc(name)}» и вложенных` : 'во всём хранилище';
   const ok = await dialog({ title: 'Перераспознать файлы?', ok: 'Перераспознать',
-    bodyHtml: `<p style="margin:0;line-height:1.5">Заново будут разобраны все файлы ${where}: ${n} ${plural(n, 'файл', 'файла', 'файлов')}. Для больших наборов это может занять несколько минут. Ручные правки текста в этих файлах будут потеряны. Сами файлы не меняются.</p>` });
+    bodyHtml: `<p style="margin:0;line-height:1.5">Заново будут разобраны все файлы ${where}: ${n} ${plural(n, 'файл', 'файла', 'файлов')}. Для больших наборов это может занять несколько минут. Правки сохранятся в истории. Сами файлы не меняются.</p>` });
   if (!ok) return;
   try { const r = await api('POST', '/api/reparse', { folder: fid || null }); await refresh({ quiet: true }); toast(`Поставлено на распознавание: ${r.count}`); }
   catch (e) { toast(e.message, true); }
@@ -355,6 +355,7 @@ const needsAttention = (d) => !d.superseded_by && !!d.term && (['expired', 'soon
 function docRow(d) {
   const r = el('div', { class: 'file-row' + (d.superseded_by ? ' is-old' : ''), 'data-doc': d.id, draggable: 'true' });
   const chips = [];
+  if (['xlsx','csv','txt'].includes(d.kind)) chips.push('<span class="chip chip-ok">'+esc(d.kind.toUpperCase())+'</span>');
   if (d.kind === 'docx') chips.push('<span class="chip" title="Документ Word: читается через преобразование в страницы">Word</span>');
   if (d.ocr_pages) chips.push(`<span class="chip chip-ocr" title="Страниц, распознанных через OCR: ${d.ocr_pages}">OCR</span>`);
   if (d.tables) chips.push(`<span class="chip" title="Таблиц, разобранных на ячейки">таблиц: ${d.tables}</span>`);
@@ -367,6 +368,8 @@ function docRow(d) {
   if (d.editions > 1) chips.push(`<button class="chip" type="button" data-eds title="Показать все редакции этого документа">редакций: ${d.editions}</button>`);
   if (d.dup_of) chips.push(`<button class="chip chip-warn" type="button" data-dup title="Содержимое файла полностью совпадает с другим файлом">дубль: ${esc(d.dup_of.name)}</button>`);
   let status = `${d.pages || '—'} стр.`;
+  if(d.kind==='xlsx')status='Листов: '+d.pages;
+  if(['txt','csv'].includes(d.kind))status='Строк: '+d.chunks;
   if (d.status === 'processing' || d.status === 'queued') status = '<span class="spinner"></span> Обработка…';
   else if (d.status === 'error') status = `<span class="chip chip-bad" title="${esc(d.error)}">ошибка</span>`;
   r.innerHTML = `<div class="col-name"><span class="fr-icon ${d.kind === 'docx' ? 'docx' : 'pdf'}">${ICON.pdf}</span>
@@ -454,7 +457,7 @@ async function moveDoc(id, folder) {
   catch (e) { toast(e.message, true); }
 }
 async function renameDoc(d) {
-  const base = d.name.replace(/\.(pdf|docx)$/i, '');
+  const base = d.name.replace(/\.(pdf|docx|xlsx|csv|txt)$/i, '');
   let done = false;
   const name = await askText('Переименовать файл', base, '', async (n) => { if (n !== base) { await api('PATCH', `/api/docs/${d.id}`, { name: n }); done = true; } });
   if (!name || !done) return;
@@ -516,11 +519,11 @@ async function openTerms(d, onSaved) {
 
 // загрузка новой редакции: файл ложится в ту же папку, прежний помечается заменённым (сам не удаляется и не меняется)
 function newEdition(d) {
-  const inp = el('input', { type: 'file', accept: '.pdf,.docx' });
+  const inp = el('input', { type: 'file', accept: '.pdf,.docx,.xlsx,.csv,.txt' });
   inp.onchange = async () => {
     const f = inp.files[0];
     if (!f) return;
-    if (!/\.(pdf|docx)$/i.test(f.name)) { toast('Можно загружать только PDF и Word (.docx)', true); return; }
+    if (!/\.(pdf|docx|xlsx|csv|txt)$/i.test(f.name)) { toast('Поддерживаются PDF, DOCX, XLSX, CSV и TXT', true); return; }
     const nd = await uploadOne(f, d.folder, false);
     if (!nd) return;
     try { await api('POST', `/api/docs/${d.id}/supersede`, { by: nd.id }); } catch (e) { toast(e.message, true); }
@@ -610,9 +613,9 @@ async function uploadOne(f, target, auto) {
 }
 
 async function uploadFiles(files, { folder = null } = {}) {
-  const pdfs = files.filter((f) => /\.(pdf|docx)$/i.test(f.name));
-  if (!pdfs.length) { toast('Можно загружать только PDF и Word (.docx)', true); return; }
-  if (pdfs.length < files.length) toast(`Пропущено файлов не в формате PDF или Word: ${files.length - pdfs.length}`, true);
+  const pdfs = files.filter((f) => /\.(pdf|docx|xlsx|csv|txt)$/i.test(f.name));
+  if (!pdfs.length) { toast('Поддерживаются PDF, DOCX, XLSX, CSV и TXT', true); return; }
+  if (pdfs.length < files.length) toast(`Пропущено неподдерживаемых файлов: ${files.length - pdfs.length}`, true);
   const auto = folder === null && state.auto;
   const target = folder || (state.cur === ROOT ? INBOX : state.cur);
   let ok = 0;
@@ -704,12 +707,14 @@ async function runSearch() {
   let data;
   let url = '/api/search?q=' + encodeURIComponent(q);
   if (store.get('searchOld', false) === true) url += '&old=1';
+  if (!store.get('expand',true)) url+='&expand=0';
   if (searchRaw === q) url += '&fix=0';
-  try { data = await api('GET', url); } catch (e) { return; }
+  try { data = await api('GET', url); } catch (e) { if(seq===searchSeq){box.textContent=e.message;box.hidden=false;searchItems=[];}return; }
   if (seq !== searchSeq) return;
-  const qs = data.corrected ? data.corrected.query : q;   // что реально искали: по нему подсвечиваем и открываем документ
+  const qs = data.corrected ? data.corrected.query : (data.effective ?? q);   // что реально искали: по нему подсвечиваем и открываем документ
   box.innerHTML = ''; searchItems = []; searchActive = -1;
   box.appendChild(searchOpts());
+  if(data.expanded)box.append(el('div',{class:'sr-head',text:'Также ищем «'+data.expanded+'»'}));
   if (data.corrected) {
     const fx = el('div', { class: 'sr-fix' });
     fx.appendChild(el('span', {}, (data.corrected.kind === 'layout' ? 'Раскладка исправлена. ' : 'Исправлена опечатка. ') + 'Показаны результаты по «<b>' + esc(qs) + '</b>». '));
@@ -735,13 +740,13 @@ async function runSearch() {
       if (r.source === 'ocr') badges.push('<span class="chip chip-ocr">скан · OCR</span>');
       if (r.superseded) badges.push('<span class="chip chip-warn" title="Этот файл заменён новой редакцией">заменён новой редакцией</span>');
       badges.push(...termChips(r));
-      const sec = r.section ? `<span class="sr-sec">п. ${esc(r.section)}</span>` : '';
-      const pageTxt = r.page === r.page_to || !r.page_to ? `стр. ${r.page}` : `стр. ${r.page}–${r.page_to}`;
+      const sec = r.address ? esc(r.address) : r.section ? `<span class="sr-sec">п. ${esc(r.section)}</span>` : '';
+      const pageTxt = r.address ? "лист "+r.page : r.page === r.page_to || !r.page_to ? `стр. ${r.page}` : `стр. ${r.page}–${r.page_to}`;
       const b = el('button', { class: 'sr-item', type: 'button' },
         `<div class="sr-top"><span class="sr-doc">${highlight(r.doc_name, qs)}</span><span class="sr-path">${esc(r.folder_path)}</span></div>
          <div class="sr-meta">${sec}<span>${esc(r.title || '')}</span><span>· ${pageTxt}</span>${badges.join('')}</div>
          ${r.snippet ? `<div class="sr-snip">${r.snippet}</div>` : ''}`);
-      b.onclick = () => { histAdd(qs); hideResults(); openViewer(r.doc_id, { q: qs, chunk: r.chunk_id }); };
+      b.onclick = () => { histAdd(q); hideResults(); openViewer(r.doc_id, { q: qs, chunk: r.chunk_id, page:r.page, row:r.row,col:r.col }); };
       box.appendChild(b); searchItems.push(b);
     }
   }
@@ -773,8 +778,11 @@ let V = null;   // состояние открытого просмотрщик�
 
 let opening = null;
 
-async function openViewer(docId, { q = '', chunk = null } = {}) {
+async function openViewer(docId, options) {
+  if(V?.editing && !confirm('Перейти без сохранения правки?'))return;
   closeViewer();
+  const p = options || desk.restore(docId) || {};
+  let {q='',chunk=null}=p;
   const host = $('#viewerHost');
   const controller = opening = new AbortController();
   host.innerHTML = '<div class="viewer"><div class="page-loading">Открываю документ… <button class="btn btn-ghost">Закрыть</button></div></div>';
@@ -782,26 +790,44 @@ async function openViewer(docId, { q = '', chunk = null } = {}) {
   document.addEventListener('keydown', viewerKey, true);
   let data;
   try {
-    data = await api('GET', '/api/docs/' + docId + '/meta' + (chunk ? '?chunk=' + chunk : ''), undefined, controller.signal);
+    data = await api('GET', '/api/docs/' + docId + '/meta' + (chunk ? '?chunk=' + chunk + '&fp='+encodeURIComponent(p.fp||'')+'&page='+(p.page||1) : ''), undefined, controller.signal);
   } catch (e) {
     if (controller === opening) { closeViewer(); toast(e.message, true); }
     return;
   }
   if (controller !== opening) return;
+  if(p.rev && p.rev!==data.doc.revision){toast('Оригинал изменился. Проверьте позицию',true);chunk=null;}
+  if(chunk && data.chunk)chunk=data.chunk;
+  if(chunk && !data.found){chunk=null;toast('Фрагмент изменился. Открыта сохранённая страница',true);}
+  data.target=Math.max(1,Math.min(data.doc.pages||1,chunk?data.target:p.page||data.target));
   const session = V = {
-    doc: data.doc, chunks: [], sizes: data.sizes, q, hits: [], hitsByPage: new Map(), idx: 0,
+    abort:controller,doc: data.doc, chunks: [], sizes: data.sizes, q, hits: [], hitsByPage: new Map(), idx: 0,
     active: chunk, editing: null, findSeq: 0, startChunk: chunk, mode: '', anchors: [], ign: new Map(),
     mounted: new Map(), pending: new Map(), wanted: new Set(), images: new Map(),
   };
+  desk.enter(session);
+  if(data.sheets){
+    try{await desk.grid(session,data.sheets,{...p,page:data.target});}
+    catch(e){if(V===session){closeViewer();toast(e.message,true);}}
+    return;
+  }
   buildViewer();
   gotoPage(data.target, true);
   await loadWindow(data.target);
   if (V !== session) return;
   if (chunk && blockNode(chunk) && !V.moved) scrollToChunk(chunk);
   if (q && V.q === q && !V.findSeq) await runFind(true); else updateCount();
+  if(V!==session)return;
+  if(Number.isFinite(p.pos)&&!V.moved){
+    if(V.hits[p.idx])V.idx=p.idx;
+    setScroll($('#vPageScroll'),posToRight(p.pos));setScroll($('#vParse'),posToLeft(p.pos));
+    updatePager();updateCount();scheduleWindow();
+  }
+  desk.save();
 }
 
 function closeViewer() {
+  if(V)desk.save();
   opening?.abort();
   opening = null;
   document.removeEventListener('keydown', viewerKey, true);
@@ -816,6 +842,7 @@ function closeViewer() {
     V = null;
   }
   $('#viewerHost').replaceChildren();
+  if(desk.active())desk.leave();
 }
 
 function termBanner(d) {
@@ -844,7 +871,7 @@ function buildViewer() {
         <span id="vPg"></span><button class="icon-btn" id="vPgNext" type="button" aria-label="Следующая страница">${ICON.right}</button></div>
       ${d.editions > 1 ? `<button class="btn btn-ghost btn-sm" id="vEds" type="button" title="Предыдущие и актуальная редакции этого документа">Редакции: ${d.editions}</button>` : ''}
       <button class="btn btn-ghost btn-sm" id="vTerms" type="button" title="Сроки действия, пересмотр, редакция">Сроки</button>
-      <button class="btn btn-ghost btn-sm" id="vReparse" type="button" title="Распознать документ заново (правки будут потеряны)">Перераспознать</button>
+      <button class="btn btn-ghost btn-sm" id="vReparse" type="button" title="Распознать документ заново">Перераспознать</button>
       <a class="btn btn-ghost btn-sm" id="vWord" href="/api/docs/${esc(d.id)}/export.docx" title="Скачать распознанный текст (с вашими правками) в Word">Скачать в Word</a>
       <a class="btn btn-ghost btn-sm" href="${esc(d.url)}" ${d.kind === 'docx' ? 'download' : 'target="_blank" rel="noopener"'}>${d.kind === 'docx' ? 'Оригинал (Word)' : 'Оригинал PDF'}</a>
       <button class="icon-btn" id="vClose" type="button" title="Закрыть (Esc)" aria-label="Закрыть">${ICON.close}</button>
@@ -856,7 +883,7 @@ function buildViewer() {
       <section class="v-pane v-pagepane"><div class="v-pane-head"><b>Документ</b><span id="vPageNote"></span></div>
         <div class="v-scroll" id="vPageScroll"></div></section>
     </div></div>`;
-  $('#vClose').onclick = closeViewer;
+  $('#vClose').onclick = () => desk.remove(d.id);
   $('#vReparse').onclick = reparseDoc;
   $('#vTerms').onclick = () => openTerms(d, () => openViewer(d.id, { q: V ? V.q : '' }));
   const eb = $('#vEds');
@@ -880,36 +907,7 @@ function buildViewer() {
 }
 
 
-async function reparseDoc() {
-  const d = V.doc;
-  const edited = V.doc.edits;
-  const ok = await dialog({
-    title: 'Перераспознать документ?', ok: 'Перераспознать', danger: edited > 0,
-    bodyHtml: `<p style="margin:0;line-height:1.5">Файл будет разобран заново текущей версией распознавания.${edited ? ` Ручные правки (${edited}) будут потеряны.` : ''} Папка не изменится.</p>`,
-  });
-  if (!ok || V?.doc !== d) return;
-  const id = d.id;
-  const host = $('#viewerHost');
-  const query = V.q;
-  closeViewer();
-  const controller = opening = new AbortController();
-  document.addEventListener('keydown', viewerKey, true);
-  host.innerHTML = '<div class="viewer"><div class="page-loading">Распознаю заново, для больших документов это занимает до пары минут… <button class="btn btn-ghost">Закрыть</button></div></div>';
-  $('button', host).onclick = closeViewer;
-  try { await api('POST', `/api/docs/${id}/reparse`); } catch (e) { if (opening === controller) { toast(e.message, true); closeViewer(); } return; }
-  for (let i = 0; i < 240; i++) {
-    await new Promise((r) => setTimeout(r, 1500));
-    if (opening !== controller) return;
-    let list;
-    try { list = await api('GET', '/api/uploads', undefined, controller.signal); }
-    catch (e) { if (opening === controller) { toast(e.message, true); closeViewer(); } return; }
-    if (opening !== controller) return;
-    const cur = list.find((x) => x.id === id);
-    if (cur && cur.status !== 'processing') { await refresh({ quiet: true }); if (opening === controller) await openViewer(id, { q: query }); return; }
-  }
-  toast('Распознавание занимает слишком долго, откройте файл позже', true);
-  closeViewer();
-}
+function reparseDoc(){desk.reparse(false);}
 
 /* копирование слева: сплошной текст без разрывов между страницами */
 function seamlessCopy(range) {
@@ -974,7 +972,7 @@ function wireCopy() {
 
 function viewerKey(e) {
   if (!V) { if (opening && e.key === 'Escape') closeViewer(); return; }
-  if ($('#dialogHost').children.length) return;
+  if ($('#dialogHost').children.length || $('dialog[open]')) return;
   if (e.key === 'Escape') {
     e.stopPropagation();
     if (V.editing) cancelEdit(); else closeViewer();
@@ -1809,7 +1807,7 @@ function scrollToHit(h, markEl, blk) {
   computeAnchors();
   const right = $('#vPageScroll'), left = $('#vParse');
   const pg = pgEl(h.page);
-  if (pg) setScroll(right, relTop(pg, right) + Math.max(0, h.boxes[0][1] * pg.offsetHeight - right.clientHeight / 3));
+  if (pg) setScroll(right, relTop(pg, right) + Math.max(0, (h.boxes[0]?.[1]||0) * pg.offsetHeight - right.clientHeight / 3));
   const target = markEl || blk;
   if (target) {
     const top = relTop(target, left);
@@ -1922,7 +1920,7 @@ const fmtBytes = (n) => {
 function applyBrand() {
   const name = state.cfg.app_name || 'Хранилище документов';
   const b = $('#brandName'); if (b) b.textContent = name;
-  document.title = name;
+  document.title = name + ' · Handbook ' + state.cfg.version;
 }
 
 function runWizard() {
@@ -1985,7 +1983,7 @@ function runWizard() {
       body.innerHTML = `<div class="wiz-pathrow"><input class="dlg-input" id="wzPath" placeholder="Например D:\\Документы, \\\\сервер\\общая или /home/user/docs" value="${esc(W.root)}">
           <button class="btn btn-ghost" id="wzGo" type="button">Показать</button></div>
         <div class="wiz-browse" id="wzBrowse"></div><div id="wzProbe"></div>`;
-      const fr = frame('Где лежат документы', 'Укажите папку целиком: вложенные папки станут деревом слева, PDF и Word внутри будут распознаны. Можно ввести путь (в том числе сетевой, например \\\\сервер\\общая) или выбрать папку в списке.', body, {
+      const fr = frame('Где лежат документы', 'Укажите папку целиком: вложенные папки станут деревом слева, PDF, DOCX, XLSX, CSV и TXT внутри будут распознаны. Можно ввести путь (в том числе сетевой, например \\\\сервер\\общая) или выбрать папку в списке.', body, {
         nextOff: !W.probe,
         onNext: async () => { W.i++; draw(); },
       });
@@ -1994,7 +1992,7 @@ function runWizard() {
         W.probe = p;
         W.root = p.path;
         $('#wzPath').value = p.path;
-        pr.innerHTML = `<div class="wiz-probe ${p.writable && p.pdfs ? '' : 'warn'}">Выбрана: <b>${esc(p.path)}</b><br>Найдено: папок ${p.dirs}${p.capped ? '+' : ''}, файлов PDF и Word ${p.pdfs}${p.capped ? '+' : ''} (${fmtBytes(p.size)}).` +
+        pr.innerHTML = `<div class="wiz-probe ${p.writable && p.pdfs ? '' : 'warn'}">Выбрана: <b>${esc(p.path)}</b><br>Найдено: папок ${p.dirs}${p.capped ? '+' : ''}, поддерживаемых файлов ${p.pdfs}${p.capped ? '+' : ''} (${fmtBytes(p.size)}).` +
           `${p.pdfs ? '' : ' Документов пока нет, они подхватятся, как только появятся.'}${/^(\\\\|\/\/)/.test(p.path) ? ' Сетевая папка: если связь пропадёт, уже распознанное сохранится, а проверка продолжится после восстановления.' : ''}${p.writable ? '' : ' Папка только для чтения: создавать, переносить и загружать файлы не получится.'}</div>`;
         fr.nb.disabled = false;
       };
@@ -2166,6 +2164,13 @@ async function init() {
   try { await refresh({ quiet: true }); } catch (e) { toast('Не удалось загрузить данные: ' + e.message, true); }
   await pollStatus();
   setInterval(pollStatus, 6000);
+  desk.start();
 }
+const desk=createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current:()=>V,open:openViewer,close:closeViewer,refresh,search:searchInput,
+  position:()=>{
+    const page=curPage(), c=V.chunks.find(x=>x.id===V.active && x.page<=page && x.page_to>=page);
+    return {page,pos:rightToPos($('#vPageScroll').scrollTop),chunk:c?.id,fp:c?.fingerprint};
+  }
+});
 init();
 })();

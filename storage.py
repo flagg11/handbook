@@ -1,6 +1,7 @@
 # handbook как оболочка над обычной папкой с pdf и word.
 # правда - то, что лежит на диске; индекс в data/ отдельно и сами файлы не трогает.
 # удаление по умолчанию - в скрытую корзину .handbook_trash
+import hashlib
 import json
 import os
 import shutil
@@ -9,13 +10,13 @@ import time
 import uuid
 
 import searchindex as index
+from sheets import FORMATS as EXTS
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get("HANDBOOK_CONFIG", os.path.join(BASE_DIR, "data", "config.json"))
 TRASH = ".handbook_trash"
 ROOTFILES = "rootfiles"  # виртуальная папка для файлов прямо в корне
 SKIP_DIRS = {"$recycle.bin", "system volume information", "node_modules"}
-EXTS = (".pdf", ".docx")  # word читаем через конвертацию в pdf
 MAX_FILES = 50000
 SETTLE_SECONDS = 2.0  # файл только что менялся, возможно ещё копируется - ждём следующей проверки
 
@@ -306,6 +307,9 @@ def sync(submit):
             if cfg["auto_sort"]:
                 ensure_inbox()
             dirs, files, failed, legacy = _walk(base)
+            if len(files)>MAX_FILES or (not files and index.st_docs()):
+                state["error"] = "Неполный или пустой каталог. Индекс сохранён"
+                return False
             state["legacy"] = sorted(legacy)
             if "" in failed:
                 state["error"] = "Не удаётся прочитать папку хранилища: " + base
@@ -352,13 +356,10 @@ def sync(submit):
                     fresh.append(rel)
                 elif (d["size_bytes"] != size or abs((d["mtime"] or 0) - mtime) > 1) and now - mtime >= SETTLE_SECONDS:
                     if d["status"] != "processing":
-                        index.st_update_doc(d["id"], size_bytes=size, mtime=mtime)
-                        index.restart_processing(d["id"])
                         _drop_caches(d["id"])
-                        submit(d["id"])
-                        changed = True
-                    else:
-                        index.st_update_doc(d["id"], size_bytes=size, mtime=mtime)
+                        if submit(d["id"]) is not False:
+                            index.st_update_doc(d["id"], size_bytes=size, mtime=mtime)
+                            changed = True
                 else:
                     if d["folder"] != folder_of(rel) or d["path"] != path:
                         index.st_update_doc(d["id"], folder=folder_of(rel), path=path)
@@ -368,11 +369,27 @@ def sync(submit):
                 path, size, mtime = files[rel]
                 match = next((g for g in gone if g["size_bytes"] == size and abs((g["mtime"] or 0) - mtime) <= 1), None)
                 if match:
+                    digest = hashlib.sha256()
+                    try:
+                        with open(path, "rb") as stream:
+                            for block in iter(lambda: stream.read(1024*1024), b""):
+                                digest.update(block)
+                    except OSError:
+                        state["error"] = "Перенос файла не подтверждён. Повторим проверку"
+                        return changed
+                    if digest.hexdigest() != match["sha256"]:
+                        continue
                     gone.remove(match)
                     fresh.remove(rel)
                     index.st_update_doc(match["id"], folder=folder_of(rel), name=os.path.basename(rel), path=path, rel=rel)
                     changed = True
             for g in gone:
+                with index.connect() as c:
+                    edited = c.execute("SELECT 1 FROM chunks WHERE doc_id=? AND edited=1 UNION ALL SELECT 1 FROM hb_edits WHERE doc_id=? LIMIT 1",
+                                       (g["id"],g["id"])).fetchone()
+                if edited or failed or base.startswith("\\\\") or os.path.exists(g["path"]):
+                    state["error"] = "Отсутствуют файлы. Сохранены индексы с правками и сетевые документы"
+                    continue
                 index.delete_document(g["id"])
                 _drop_caches(g["id"])
                 changed = True
@@ -390,7 +407,8 @@ def sync(submit):
             drop = [f["id"] for f in fol.values() if f["rel"] not in wanted and f["id"] != index.INBOX
                     and not (f["rel"] and unknown(f["rel"]))]
             if drop:
-                index.st_delete_folders(drop)
+                occupied = {d["folder"] for d in index.st_docs()}
+                index.st_delete_folders([f for f in drop if f not in occupied])
                 changed = True
             if changed:
                 rev += 1

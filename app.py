@@ -20,6 +20,9 @@ try:
 except (settings.ConfigError, OSError) as exc:
     raise SystemExit(f"Ошибка конфигурации Handbook: {exc}") from None
 
+import jobs
+import intelligence as intel
+import sheets
 import classify
 import docparse
 import viewer_cache
@@ -28,13 +31,14 @@ import exportdoc
 import searchindex as index
 import storage
 
+VERSION = "1.0.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 SAMPLES_DIR = os.path.join(BASE_DIR, "samples")
 PAGES_DIR = os.path.join(BASE_DIR, "data", "pages")
 FIGS_DIR = os.path.join(BASE_DIR, "data", "figs")
 CONV_DIR = os.path.join(BASE_DIR, "data", "conv")  # конвертированные word -> pdf
-ALLOWED_EXTENSIONS = {"pdf", "docx"}
+ALLOWED_EXTENSIONS = {e[1:] for e in sheets.FORMATS}
 _conv_lock = threading.Lock()
 
 app = Flask(__name__)
@@ -68,6 +72,11 @@ def _valid_upload(path, ext):
             head = fh.read(8)
         if ext == ".pdf":
             return head.startswith(b"%PDF")
+        if ext in (".csv",".txt"):
+            return bool(head) and (b"\x00" not in head or head.startswith((b"\xff\xfe",b"\xfe\xff")))
+        if ext == ".xlsx":
+            with zipfile.ZipFile(path) as z:
+                return "xl/workbook.xml" in z.namelist()
         if ext == ".docx":
             if not head.startswith(b"PK"):
                 return False
@@ -121,7 +130,7 @@ def doc_to_json(d, rel=None):
         "status": d["status"], "pages": d["pages"], "ocr_pages": d["ocr_pages"], "tables": d["tables"],
         "chunks": d["chunks"], "warnings": [w for w in (d["warnings"] or "").split("\n") if w],
         "error": d["error"], "url": f"/files/{d['id']}",
-        "kind": "docx" if d["name"].lower().endswith(".docx") else "pdf",
+        "kind": Path(d["path"]).suffix.lower()[1:], "revision": (d.get("sha256") or "")[:16],
         "auto": bool(d["auto"]), "confidence": d["confidence"], "reason": d["reason"],
         "needs_review": bool(d["needs_review"]), "want_sort": bool(d["want_sort"]),
     }
@@ -184,50 +193,57 @@ def autosort(doc_id):
     return decision
 
 
-_queued = set()
-_queue_lock = threading.Lock()
+def submit_ingest(doc_id, options=None):
+    accepted = jobs.enqueue(doc_id, options)
+    jobs.kick(_executor, ingest)
+    return accepted
 
 
-def submit_ingest(doc_id):
-    with _queue_lock:
-        if doc_id in _queued:
-            return
-        _queued.add(doc_id)
-
-    def run():
-        with _queue_lock:
-            _queued.discard(doc_id)
-        ingest(doc_id)
-    _executor.submit(run)
-
-
-def ingest(doc_id):
+def ingest(doc_id, options=None):
+    options = options or {}
     doc = index.get_document(doc_id)
     if not doc:
         return
     try:
-        try:
-            index.set_hash(doc_id, _sha256_file(doc["path"]))
-        except OSError:
-            pass
+        digest = _sha256_file(doc["path"])
         source = pdf_path(doc)
-        result = docparse.parse_pdf(source, word=doc["path"].lower().endswith(".docx"))
-        classify.forget(doc_id)
+        span = options.get("span")
+        if span:
+            if digest != doc["sha256"]:
+                raise ValueError("Оригинал изменился. Обновите весь документ")
+            result = docparse.ParseResult()
+            with docparse.pymupdf.open(source) as pdf:
+                for n in range(span[0], span[1]+1):
+                    page = docparse._scan_page(pdf[n-1], n, result)
+                    if not page.text.strip():
+                        raise ValueError(f"OCR не получил текст страницы {n}. " + " ".join(result.warnings))
+                    result.pages.append(page)
+            result.chunks = docparse.build_chunks(result.pages)
+            if not result.chunks:
+                raise ValueError("Не удалось выделить фрагменты")
+        elif source.lower().endswith(sheets.EXTS):
+            result = sheets.parse(source)
+        else:
+            result = docparse.parse_pdf(source, word=doc["path"].lower().endswith(".docx"))
+        if not span and doc["chunks"] and not result.chunks:
+            raise ValueError("Разбор не дал текста. Предыдущий индекс оставлен без изменений")
+        if digest != _sha256_file(doc["path"]):
+            raise ValueError("Файл изменился в процессе чтения")
+        jobs.publish(doc,result,digest,span,options.get("reset",False))
+    except Exception as exc:
+        jobs.fail(doc_id,exc)
+        return
+    classify.forget(doc_id)
+    if not span:
         shutil.rmtree(os.path.join(PAGES_DIR, doc_id), ignore_errors=True)
         shutil.rmtree(os.path.join(FIGS_DIR, doc_id), ignore_errors=True)
-        try:
-            viewer_cache.sizes(doc, source, (PAGES_DIR, FIGS_DIR), result.sizes)
-        except OSError:
-            pass  # производный кеш не должен мешать индексации
-        index.index_document(doc_id, result.pages, result.chunks)
-        tables = sum(1 for c in result.chunks if c.kind == "table")
-        index.finish_document(doc_id, len(result.pages), result.ocr_pages, tables,
-                              len(result.chunks), result.chars, result.warnings)
-        if doc["want_sort"]:
-            autosort(doc_id)
-    except Exception as exc:  # битый пдф и всё такое
-        if index.get_document(doc_id):
-            index.fail_document(doc_id, exc)
+        if result.sizes:
+            try:
+                viewer_cache.sizes(doc, source, (PAGES_DIR, FIGS_DIR), result.sizes)
+            except OSError:
+                pass
+    if doc["want_sort"]:
+        autosort(doc_id)
 
 
 _active_mode = None
@@ -258,7 +274,8 @@ def activate():
                         index.add_document(doc_id, folder, item["file"], path, os.path.getsize(path),
                                            item.get("author", "—"), item.get("date"), sample=True)
     for d in index.pending_documents():
-        submit_ingest(d["id"])
+        jobs.enqueue(d["id"])
+    jobs.kick(_executor, ingest)
     if cfg["mode"] == "storage":
         storage.start_scanner(submit_ingest)
 
@@ -272,12 +289,22 @@ def _backfill_hashes():
             continue
 
 
+    with index.connect() as c:
+        keys = [r[0] for r in c.execute("""SELECT id FROM docs WHERE status='indexed'
+                AND NOT EXISTS (SELECT 1 FROM meta WHERE key='refs:'||docs.id)""")]
+    for key in keys:
+        with index.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            intel.extract(c,key)
+
+
 def boot_once():
     global _booted
     with _boot_lock:
         if _booted:
             return
         index.init_db()
+        jobs.control("recover")
         activate()
         _booted = True
         threading.Thread(target=_backfill_hashes, daemon=True).start()
@@ -395,7 +422,7 @@ def upload_file():
     if not allowed_file(file.filename):
         if file.filename.lower().endswith(".doc"):
             return _error("Старый формат .doc не поддерживается: пересохраните файл как .docx")
-        return _error("Разрешены только файлы PDF и Word (.docx)")
+        return _error("Поддерживаются PDF, DOCX, XLSX, CSV и TXT")
     if auto:
         folder = index.INBOX
     elif not folder or not index.get_folder(folder):
@@ -505,12 +532,35 @@ def doc_reparse(doc_id):
     doc = index.get_document(doc_id)
     if doc is None or not os.path.exists(doc["path"]):
         return _error("Файл не найден", 404)
-    if doc["status"] == "processing":
-        return _error("Файл уже обрабатывается")
-    shutil.rmtree(os.path.join(FIGS_DIR, doc_id), ignore_errors=True)
-    index.restart_processing(doc_id)
-    submit_ingest(doc_id)
-    return jsonify(doc_to_json(index.get_document(doc_id)))
+    data = request.get_json(silent=True) or {}
+    span = data.get("span")
+    if span is not None and not (doc["path"].lower().endswith((".pdf",".docx"))
+            and isinstance(span,list) and len(span)==2 and all(type(n) is int for n in span)
+            and 1 <= span[0] <= span[1] <= doc["pages"]):
+        return _error("Неверный диапазон OCR")
+    if not submit_ingest(doc_id, {"span":span,"reset":data.get("reset")=="RESET"}):
+        return _error("Документ уже в очереди",409)
+    return jsonify(doc_to_json(doc))
+
+
+@app.route("/api/jobs",methods=["GET","POST"])
+def queue():
+    if request.method=="POST":
+        data = request.get_json(silent=True) or {}
+        action = data.get("action")
+        if action not in ("pause","resume","retry","cancel") or not jobs.control(action,data.get("id")):
+            return _error("Состояние задания изменилось",409)
+        jobs.kick(_executor,ingest)
+    with index.connect() as c:
+        return jsonify(paused=jobs.paused(c),jobs=[dict(r) for r in c.execute(
+            "SELECT * FROM hb_jobs ORDER BY updated DESC")])
+
+
+@app.get("/api/docs/<doc_id>/edits")
+def edits(doc_id):
+    with index.connect() as c:
+        return jsonify([dict(r) for r in c.execute("SELECT * FROM hb_edits WHERE doc_id=? ORDER BY id DESC LIMIT 50 OFFSET ?",
+            (doc_id,max(0,request.args.get("offset",0,type=int))))])
 
 
 @app.route("/api/reparse", methods=["POST"])
@@ -519,17 +569,20 @@ def reparse_many():
     fid = data.get("folder") or None
     if fid and not index.get_folder(fid):
         return _error("Папка не найдена", 404)
+    ids = data.get("ids")
+    if ids is not None and (not isinstance(ids,list) or not all(isinstance(k,str) for k in ids)):
+        return _error("Проверьте список документов")
+    selected = set(ids) if ids is not None else None
     scope = set(index.descendants(fid)) if fid else None
     count = 0
     for d in index.list_documents():
+        if selected is not None and d["id"] not in selected:
+            continue
         if (scope is not None and d["folder"] not in scope) or d["status"] == "processing":
             continue
         if not os.path.exists(d["path"]):
             continue
-        shutil.rmtree(os.path.join(FIGS_DIR, d["id"]), ignore_errors=True)
-        index.restart_processing(d["id"])
-        submit_ingest(d["id"])
-        count += 1
+        count += int(submit_ingest(d["id"]))
     return jsonify({"count": count})
 
 
@@ -562,6 +615,7 @@ def _viewer_chunks(doc_id, span=None):
     words = index.viewer_words(doc_id, span)
     anchors = index.chunk_anchors(doc_id, chunks, words)
     for c in chunks:
+        c["fingerprint"] = _fingerprint(c)
         a = anchors.get(c["id"])
         c["y"], c["y1"] = a if a else (None, None)
     seg_ys = index.segment_ys(doc_id, chunks, words)
@@ -570,6 +624,10 @@ def _viewer_chunks(doc_id, span=None):
             if yy and "box" not in g:
                 g["y0"], g["y1"] = yy
     return chunks
+
+
+def _fingerprint(row):
+    return hashlib.sha256((row["kind"]+" "+row["text"]).encode()).hexdigest()[:20]
 
 
 @app.get("/api/docs/<doc_id>/meta")
@@ -583,14 +641,23 @@ def viewer_meta(doc_id):
             "SELECT count(*) FROM pages WHERE doc_id=? AND source='empty'", (doc_id,)).fetchone()[0]
         info["edits"] = con.execute(
             "SELECT count(*) FROM chunks WHERE doc_id=? AND edited=1", (doc_id,)).fetchone()[0]
-        target = con.execute("SELECT page FROM chunks WHERE doc_id=? AND id=?",
+        target = con.execute("SELECT page,id FROM chunks WHERE doc_id=? AND id=?",
                              (doc_id, request.args.get("chunk", type=int))).fetchone()
+        fingerprint = request.args.get("fp")
+        if not target and fingerprint and re.fullmatch("[0-9a-f]{20}",fingerprint):
+            candidates = [r for r in con.execute("SELECT page,id,kind,text FROM chunks WHERE doc_id=? AND page=?",
+                (doc_id,request.args.get("page",type=int))) if _fingerprint(r)==fingerprint]
+            if len(candidates)==1:
+                target = candidates[0]
+        if doc["path"].lower().endswith(sheets.EXTS):
+            tabs = [dict(r) for r in con.execute("SELECT page,name,rows,cols FROM hb_sheets WHERE doc_id=? ORDER BY page",(doc_id,))]
+            return jsonify(doc=info,found=bool(target),sheets=tabs,target=target[0] if target else 1)
     sizes = []
     try:
         sizes = viewer_cache.sizes(doc, pdf_path(doc), (PAGES_DIR, FIGS_DIR))
     except Exception:
         info["warnings"].append("Не удалось прочитать размеры оригинала")
-    return jsonify(doc=info, sizes=sizes, target=target[0] if target else 1)
+    return jsonify(doc=info, found=bool(target), chunk=target[1] if target else None, sizes=sizes, target=target[0] if target else 1)
 
 
 @app.get("/api/docs/<doc_id>/window")
@@ -598,6 +665,8 @@ def viewer_window(doc_id):
     doc = index.get_document(doc_id)
     if not doc:
         abort(404)
+    if doc["path"].lower().endswith(sheets.EXTS):
+        return _error("Используйте табличное окно /grid")
     first, last = (request.args.get(k, type=int) for k in ("first", "last"))
     if not first or not last or not (1 <= first <= last <= doc["pages"]) or last - first >= 8:
         return _error("Укажите диапазон от 1 до 8 страниц в пределах документа")
@@ -619,6 +688,8 @@ def doc_details(doc_id):
     doc = index.get_document(doc_id)
     if doc is None:
         abort(404)
+    if doc["path"].lower().endswith(sheets.EXTS):
+        return viewer_meta(doc_id)
     chunks = _viewer_chunks(doc_id)
     sizes, figures = [], []
     if os.path.exists(doc["path"]):
@@ -663,6 +734,8 @@ def doc_export(doc_id):
     doc = index.get_document(doc_id)
     if doc is None:
         abort(404)
+    if doc["path"].lower().endswith(sheets.EXTS):
+        return _error("Для таблиц и текста скачайте оригинал")
     if doc["status"] != "indexed":
         return _error("Файл ещё обрабатывается")
     sizes = []
@@ -687,7 +760,11 @@ def chunk_update(chunk_id):
     except ValueError as exc:
         return _error(str(exc))
     classify.forget(doc_id)
-    chunk = index.document_chunks(doc_id, chunk_id=chunk_id)[0]
+    chunks = index.document_chunks(doc_id, chunk_id=chunk_id)
+    if not chunks:
+        return _error("Индекс изменился. Откройте документ заново",409)
+    chunk = chunks[0]
+    chunk["fingerprint"] = _fingerprint(chunk)
     return jsonify(chunk)
 
 
@@ -696,7 +773,19 @@ def doc_find(doc_id):
     if index.get_document(doc_id) is None:
         abort(404)
     chunk = request.args.get("chunk", type=int)
-    result = index.find_in_doc(doc_id, request.args.get("q", ""), chunk_id=chunk)
+    query = request.args.get("q","").strip()
+    if len(query)>500:
+        return _error("Запрос длиннее 500 символов")
+    result = index.find_in_doc(doc_id,query,chunk_id=chunk)
+    if query:
+        with index.connect() as c:
+            seen = {h["chunk"] for h in result["hits"]}
+            for r in c.execute("SELECT id,page,text FROM chunks WHERE doc_id=? AND edited=1",(doc_id,)):
+                if r["id"] not in seen and intel.normalize(query) in intel.normalize(r["text"]):
+                    if r["id"]==chunk:
+                        result["start"]=len(result["hits"])
+                    result["hits"].append(dict(chunk=r["id"],page=r["page"],boxes=[],edited=True))
+            result["total"]=len(result["hits"])
     if request.args.get("compact") == "1":
         for hit in result["hits"]:
             hit.pop("context", None)
@@ -708,6 +797,8 @@ def doc_find(doc_id):
 def doc_page_image(doc_id, page_no):
     doc = index.get_document(doc_id)
     if doc is None or not os.path.exists(doc["path"]):
+        abort(404)
+    if doc["path"].lower().endswith(sheets.EXTS):
         abort(404)
     info = index.page_info(doc_id, page_no)
     if info is None:
@@ -725,18 +816,80 @@ def doc_page_image(doc_id, page_no):
 def search():
     q = request.args.get("q", "")
     folder = request.args.get("folder") or None
-    return jsonify(index.search(q, limit=20, folder=folder, fix=request.args.get("fix") != "0", old=request.args.get("old") == "1"))
+    try:
+        return jsonify(intel.search(q,folder,request.args.get("fix")!="0",request.args.get("old")=="1",
+                                    request.args.get("expand")!="0"))
+    except ValueError as exc:
+        return _error(str(exc))
+
+
+@app.route("/api/terms",methods=["GET","POST"])
+def dictionary():
+    with index.connect() as c:
+        if request.method=="POST":
+            data = request.get_json(silent=True) or {}
+            term = intel.normalize(str(data.get("term","")))
+            meaning = str(data.get("meaning","")).strip()
+            if not term or len(term)>60 or len(meaning)>200:
+                return _error("Проверьте длину сокращения и расшифровки")
+            if meaning:
+                c.execute("INSERT OR REPLACE INTO hb_terms VALUES(?,?)",(term,meaning))
+            else:
+                c.execute("DELETE FROM hb_terms WHERE term=?", (term,))
+        return jsonify([dict(r) for r in c.execute("SELECT * FROM hb_terms ORDER BY term")])
+
+
+@app.get("/api/docs/<doc_id>/references")
+def references(doc_id):
+    try:
+        return jsonify(intel.references(doc_id))
+    except ValueError as exc:
+        return _error(str(exc))
+
+
+@app.get("/api/compare")
+def compare():
+    try:
+        return jsonify(intel.compare(request.args.get("a"),request.args.get("b"),
+                    max(0,request.args.get("offset",0,type=int)),request.args.get("show")=="1"))
+    except ValueError as exc:
+        return _error(str(exc))
+
+
+@app.route("/api/diagnostics",methods=["GET","POST"])
+def diagnostics():
+    if request.method=="POST" and (not _local_client() or request.headers.get("X-Clear")!="pages"):
+        return _error("Очистка доступна только локально",403)
+    total = 0
+    for folder in (PAGES_DIR,FIGS_DIR):
+        for root,dirs,files in os.walk(folder):
+            for name in files:
+                path = Path(root)/name
+                if path.suffix not in (".png",".json",".jpg") or path.is_symlink():
+                    continue
+                try:
+                    if request.method=="POST" and path.resolve().is_relative_to(Path(folder).resolve()):
+                        path.unlink()
+                    else:
+                        total += path.stat().st_size
+                except OSError:
+                    pass
+    with index.connect() as c:
+        edits = [dict(r) for r in c.execute("SELECT doc_id,state,count(*) n FROM hb_edits GROUP BY doc_id,state")]
+    return jsonify(version=VERSION,auth=bool(CONFIG.auth),cache=total,db=os.path.getsize(index.DB_PATH),edits=edits,ocr=docparse.ocr_status(),local=_local_client())
 
 
 @app.route("/api/status")
 def status():
     docs = index.list_documents()
     cfg = storage.load()
+    with index.connect() as c:
+        revision = c.execute("SELECT max(updated) FROM hb_jobs").fetchone()[0]
     return jsonify({
         "ocr": docparse.ocr_status(),
         "documents": len(docs),
         "processing": sum(1 for d in docs if d["status"] in ("processing", "queued")),
-        "rev": storage.rev,
+        "rev": f"{storage.rev}-{revision}",
         "scanning": storage.state["scanning"],
         "storage_error": storage.state["error"],
         "legacy_doc": len(storage.state["legacy"]),
@@ -749,7 +902,7 @@ def status():
 # настройки и подключение
 def config_to_json():
     cfg = storage.load()
-    return {"configured": cfg["configured"], "mode": cfg["mode"], "app_name": cfg["app_name"], "root": cfg["root"],
+    return {"version": VERSION, "configured": cfg["configured"], "mode": cfg["mode"], "app_name": cfg["app_name"], "root": cfg["root"],
             "auto_sort": cfg["auto_sort"], "inbox_name": cfg["inbox_name"], "scan_interval": cfg["scan_interval"],
             "ocr": cfg["ocr"], "trash": cfg["trash"], "ocr_available": docparse.ocr_status()}
 
@@ -866,10 +1019,44 @@ def serve_file(doc_id):
     doc = index.get_document(doc_id)
     if doc is None or not os.path.exists(doc["path"]):
         abort(404)
+    if doc["path"].lower().endswith(sheets.EXTS):
+        return send_file(doc["path"],as_attachment=True,download_name=doc["name"],mimetype="application/octet-stream")
     if doc["path"].lower().endswith(".docx"):
         return send_file(doc["path"], mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                          download_name=doc["name"], as_attachment=True)
     return send_file(doc["path"], mimetype="application/pdf", download_name=doc["name"], as_attachment=False)
+
+
+@app.get("/api/docs/<doc_id>/grid")
+def grid(doc_id):
+    page,row,col = [max(1,request.args.get(x,1,type=int)) for x in ("sheet","row","col")]
+    with index.connect() as c:
+        sheet = c.execute("SELECT * FROM hb_sheets WHERE doc_id=? AND page=?", (doc_id,page)).fetchone()
+        if not sheet or row>sheet["rows"] or col>sheet["cols"]:
+            return _error("За пределами листа")
+        merges = [m for m in json.loads(sheet["merges"]) if m[0]<col+12 and m[1]<row+60 and m[2]>=col and m[3]>=row]
+        cells = []
+        for r in c.execute("SELECT section,data FROM chunks WHERE doc_id=? AND page=? AND cast(section AS integer) BETWEEN ? AND ?",
+                           (doc_id,page,row,row+59)):
+            cells.extend([int(r[0]),x,v,f] for x,v,f in json.loads(r[1]) if col<=x<col+12)
+        return jsonify(cells=cells,merges=merges)
+
+
+@app.get("/api/docs/<doc_id>/cells")
+def cells(doc_id):
+    q = request.args.get("q","").strip().casefold()
+    if not q:
+        return jsonify([])
+    result = []
+    with index.connect() as c:
+        for r in c.execute("SELECT page,section,text,data FROM chunks WHERE doc_id=? AND kind='grid' ORDER BY seq",(doc_id,)):
+            if q in r["text"].casefold():
+                for x,v,f in json.loads(r["data"]):
+                    if q in (v+" "+f).casefold():
+                        result.append([r["page"],int(r["section"]),x])
+                        if len(result)==500:
+                            return jsonify(result)
+    return jsonify(result)
 
 
 if __name__ == "__main__":
@@ -881,7 +1068,7 @@ if __name__ == "__main__":
     except (OSError, SystemExit, ValueError):
         raise SystemExit("Не удалось запустить Handbook. Проверьте HANDBOOK_HOST и свободен ли HANDBOOK_PORT.") from None
     address = f"[{HOST}]" if ":" in HOST else HOST
-    print(f"Handbook слушает {address}:{PORT}", flush=True)
+    print(f"Handbook {VERSION} слушает {address}:{PORT}", flush=True)
     print("Сетевой доступ:", "включён" if CONFIG.network else "отключён")
     print("Авторизация:", "включена" if CONFIG.auth else "отключена")
     if CONFIG.network:
@@ -891,4 +1078,8 @@ if __name__ == "__main__":
     if not CONFIG.network and not CONFIG.no_browser:
         threading.Timer(0.5, webbrowser.open, args=(f"http://{address}:{PORT}/",)).start()
     print("OCR:", docparse.ocr_status().get("engine") or "недоступен", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        jobs.stopping.set()
+        server.server_close()
