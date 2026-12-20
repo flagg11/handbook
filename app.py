@@ -39,7 +39,7 @@ import print_service
 import tableview
 import trash11
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 SAMPLES_DIR = os.path.join(BASE_DIR, "samples")
@@ -206,18 +206,38 @@ def _error(message, status=400):
 
 
 # обработка
-def autosort(doc_id):
-    decision = classify.classify_document(doc_id)
-    mover = storage.move_doc if storage.active() else index.move_document
-    try:
-        mover(doc_id, decision["folder"], auto=True, confidence=decision["confidence"],
-              reason=decision["reason"], needs_review=decision["review"])
-    except (ValueError, LookupError):
-        # папку на диске не поменять (права, имя занято) - файл остаётся где был, с пометкой
-        index.move_document(doc_id, index.get_document(doc_id)["folder"], auto=True, confidence=0.0,
-                            reason="Не удалось перенести файл на диске", needs_review=True)
-        decision = dict(decision, folder=index.get_document(doc_id)["folder"], review=True)
-    return decision
+def autosort(doc_id, *, catalog=None, inbox_only=False):
+    before = index.get_document(doc_id)
+    if not before or before["status"] != "indexed" or (inbox_only and before["folder"] != index.INBOX):
+        return None
+    decision = classify.classify_document(doc_id, catalog=catalog)
+    with storage._sync_lock:
+        # Пока шло сравнение, пользователь мог сам переместить или изменить файл.
+        current = index.get_document(doc_id)
+        if not current or any(current[k] != before[k] for k in ("folder", "name", "status", "sha256", "path")):
+            return None
+        if current["folder"] != index.INBOX and decision["folder"] in (index.INBOX, current["folder"]):
+            return decision
+        physical = storage.active() and current["folder"] != decision["folder"]
+        mover = storage.move_doc if physical else index.move_document
+        try:
+            if physical:
+                # Сканер мог ещё не заметить замену оригинала по тому же пути.
+                source = storage.checked_source(current["path"])
+                if os.path.getsize(source) != current["size_bytes"] or _sha256_file(source) != current["sha256"]:
+                    decision = dict(decision, folder=current["folder"], confidence=0.0, review=True,
+                                    reason="Файл изменился. Обновите индекс перед распределением")
+                    mover = index.move_document
+            mover(doc_id, decision["folder"], auto=True, confidence=decision["confidence"],
+                  reason=decision["reason"], needs_review=decision["review"])
+        except (ValueError, LookupError, OSError):
+            decision = dict(decision, folder=current["folder"], confidence=0.0, review=True,
+                            reason="Не удалось перенести файл на диске")
+            index.move_document(doc_id, current["folder"], auto=True, confidence=0.0,
+                                reason=decision["reason"], needs_review=True)
+        # Индекс уже опубликован. Вкладка могла успеть получить статус до переноса.
+        storage.rev += 1
+        return decision
 
 
 def submit_ingest(doc_id, options=None):
@@ -261,7 +281,7 @@ def ingest(doc_id, options=None):
             raise ValueError("Разбор не дал текста. Предыдущий индекс оставлен без изменений")
         if digest != _sha256_file(doc["path"]):
             raise ValueError("Файл изменился в процессе чтения")
-        jobs.publish(doc,result,digest,span,options.get("reset",False))
+        want_sort = jobs.publish(doc,result,digest,span,options.get("reset",False))
     except Exception as exc:
         library11.queue_stats.finish(doc_id, None)
         jobs.fail(doc_id,exc)
@@ -276,8 +296,8 @@ def ingest(doc_id, options=None):
                 viewer_cache.sizes(doc, source, (PAGES_DIR, FIGS_DIR), result.sizes)
             except OSError:
                 pass
-    if doc["want_sort"]:
-        autosort(doc_id)
+    if want_sort:
+        autosort(doc_id, inbox_only=True)
 
 
 _active_mode = None
@@ -541,10 +561,12 @@ def doc_update(doc_id):
     try:
         if terms:
             index.set_doc_terms(doc_id, **terms)
-        if data.get("name") is not None:
-            (storage.rename_doc if storage.active() else index.rename_document)(doc_id, data["name"])
-        if data.get("folder"):
-            (storage.move_doc if storage.active() else index.move_document)(doc_id, data["folder"])  # ручной перенос снимает пометки автосортировки
+        with storage._sync_lock:
+            if data.get("name") is not None:
+                (storage.rename_doc if storage.active() else index.rename_document)(doc_id, data["name"])
+            if data.get("folder"):
+                (storage.move_doc if storage.active() else index.move_document)(doc_id, data["folder"])
+                storage.rev += 1
     except (ValueError, LookupError) as exc:
         return _error(str(exc))
     return jsonify(doc_to_json(index.get_document(doc_id)))
@@ -662,6 +684,16 @@ def reparse_many():
     return jsonify({"count": count})
 
 
+@app.get("/api/docs/<doc_id>/suggestions")
+def doc_suggestions(doc_id):
+    doc = index.get_document(doc_id)
+    if doc is None:
+        return _error("Файл не найден", 404)
+    if doc["status"] != "indexed":
+        return _error("Файл ещё обрабатывается")
+    return jsonify(classify.classify_document(doc_id))
+
+
 @app.route("/api/docs/<doc_id>/autosort", methods=["POST"])
 def doc_autosort(doc_id):
     doc = index.get_document(doc_id)
@@ -670,19 +702,24 @@ def doc_autosort(doc_id):
     if doc["status"] != "indexed":
         return _error("Файл ещё обрабатывается")
     decision = autosort(doc_id)
+    if decision is None:
+        return _error("Документ изменился, повторите распределение", 409)
     return jsonify({"doc": doc_to_json(index.get_document(doc_id)), "decision": decision})
 
 
 @app.route("/api/autosort/inbox", methods=["POST"])
 def inbox_autosort():
     moved = left = 0
-    for d in index.list_documents():
-        if d["folder"] == index.INBOX and d["status"] == "indexed":
-            decision = autosort(d["id"])
-            if decision["folder"] == index.INBOX:
-                left += 1
-            else:
-                moved += 1
+    pending = [d["id"] for d in index.list_documents() if d["folder"] == index.INBOX and d["status"] == "indexed"]
+    catalog = classify.build_catalog() if pending else None
+    for key in pending:
+        decision = autosort(key, catalog=catalog, inbox_only=True)
+        if decision is None:
+            continue
+        if decision["folder"] == index.INBOX:
+            left += 1
+        else:
+            moved += 1
     return jsonify({"moved": moved, "left": left})
 
 
@@ -1080,7 +1117,7 @@ def setup():
             return _error("Не удалось сохранить копию или переключить индекс. Проверьте права и свободное место.", 503)
         for d in (PAGES_DIR, FIGS_DIR):
             shutil.rmtree(d, ignore_errors=True)
-        classify._counts.clear()
+        classify.clear()
     settings.setdefault("app_name", storage.DEFAULTS["app_name"])
     if mode == "demo":
         settings.setdefault("auto_sort", True)

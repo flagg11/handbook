@@ -1,10 +1,12 @@
-# Рабочее пространство Handbook 1.2.0
+# Рабочее пространство Handbook 1.2.1
 
-[Что нового](release-1.2.0.md) · [Настройка](configuration.md) · [Поиск по параметрам](technical-search.md) · [Таблицы](tables-1.2.md) · [Форматы](formats-1.2.md)
+[Что нового](release-1.2.1.md) · [Настройка](configuration.md) · [Поиск по параметрам](technical-search.md) · [Таблицы](tables-1.2.md) · [Форматы](formats-1.2.md)
 
 ## Запуск
 
 В Windows для первой установки выполните `.\setup.bat`, для повторного запуска — `.\run.bat`. В Linux используйте `bash ./setup.sh` и `bash ./run.sh`. Стандартный адрес — [http://127.0.0.1:5000/](http://127.0.0.1:5000/). Если в настройках изменены хост или порт, используйте адрес из консоли.
+
+[При переходе с 1.2.0](configuration.md#переход-с-120-на-121) сохраните прежние настройки и выполните первый запуск в режиме записи. Для проверки [автосортировки](release-1.2.1.md) используйте временную папку с копиями файлов.
 
 При [обновлении с 1.1](configuration.md#переход-с-11-на-120) остановите сервер, сохраните копию данных, настроек и оригиналов, затем обновите зависимости. Первый раз откройте библиотеку в режиме записи. Индекс параметров строится по сохранённому тексту и таблицам с учётом исправлений. Путь к существующей библиотеке сохраняется.
 
@@ -86,27 +88,27 @@
 
 ## Автоматические проверки
 
-Используйте копию без рабочей конфигурации и активированное окружение проекта. Для проверки поиска по параметрам, таблиц и дополнительных форматов выполните
+Используйте копию без рабочей конфигурации и активированное окружение проекта. Для проверки автосортировки, поиска по параметрам, таблиц и дополнительных форматов выполните
 
 ```bash
-python -m unittest tools.test_techsearch tools.test_tableview tools.test_formats12
+python -m unittest tools.test_techsearch tools.test_tableview tools.test_formats12 tools.test_autosort tools.test_autosort_queue
 ```
 
-Для полного набора из 75 серверных тестов перейдите в каталог `tools`. Оттуда тесты библиотеки смогут загрузить общий модуль `test_security`.
+Для полного набора серверных тестов перейдите в каталог `tools`. Оттуда тесты библиотеки смогут загрузить общий модуль `test_security`.
 
 ```bash
 cd tools
-python -m unittest test_workspace test_filter11 test_pdf_grid test_print test_library11 test_trash11 test_settings test_security test_techsearch test_tableview test_formats12
+python -m unittest test_workspace test_filter11 test_pdf_grid test_print test_library11 test_trash11 test_settings test_security test_techsearch test_tableview test_formats12 test_autosort test_autosort_queue
 cd ..
 ```
 
 Сценарий `tools/test_docmeta.py` запускается отдельно. Он выполняет проверку при импорте и завершает процесс, поэтому общий запуск через `unittest discover` прервётся.
 
-Для 15 проверок интерфейса нужны Node.js, пакет Playwright и установленный браузер. В корне проекта выполните команды для Chrome в PowerShell.
+Для проверок интерфейса нужны Node.js, пакет Playwright и установленный браузер. В корне проекта выполните команды для Chrome в PowerShell.
 
 ```powershell
 $env:HANDBOOK_TEST_BROWSER = 'chrome'
-node --test tools/test_tech_ui.cjs tools/test_tableview_ui.cjs tools/test_print_ui.cjs
+node --test tools/test_tech_ui.cjs tools/test_tableview_ui.cjs tools/test_print_ui.cjs tools/test_autosort_ui.cjs
 ```
 
 Для Edge задайте `msedge`. Сценарии перехватывают запросы к серверу и печать. [Замер обычного поиска](../README.md#производительность) выполняется отдельно на учебной библиотеке.

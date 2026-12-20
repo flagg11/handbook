@@ -155,38 +155,99 @@ async function askText(title, value = '', placeholder = '', action = null) {
   });
 }
 
+/* Подсказки не меняют расположение файла или текущий выбор в диалоге. */
+async function suggestFolders(dlg, doc, bind, signal) {
+  const box = $('.sort-suggestions', dlg);
+  const reason = $('.sort-reason', dlg);
+  if (doc.folder !== INBOX) {
+    reason.append(el('strong', { text: `Автосортировка выбрала «${pathText(doc.folder)}»` }));
+  }
+  reason.append(doc.reason || '');
+  try {
+    const data = await api('GET', `/api/docs/${encodeURIComponent(doc.id)}/suggestions`, undefined, signal);
+    if (signal.aborted) return;
+    if (!doc.reason && data.review && data.reason) reason.append(data.reason);
+    const folders = fById();
+    const seen = new Set([INBOX, doc.folder]);
+    box.replaceChildren();
+    for (const c of data.candidates) {
+      if (!folders.has(c.folder) || seen.has(c.folder) || !(c.score > 0)) continue;
+      seen.add(c.folder);
+      const b = el('button', { type: 'button' }, ICON.folder);
+      const label = el('span');
+      label.append(el('strong', { text: c.path || pathText(c.folder) || c.name }));
+      if (c.reason) label.append(el('small', { text: c.reason }));
+      b.append(label);
+      bind(b, c.folder);
+      box.append(b);
+      if (box.childElementCount === 3) break;
+    }
+    if (!box.childElementCount) {
+      if (doc.folder !== INBOX) box.textContent = 'Других подходящих папок нет.';
+      else if (folders.size <= 1) box.textContent = 'Создайте папку для документов и повторите распределение.';
+      else box.textContent = 'Выберите папку вручную.';
+    }
+  } catch {
+    if (!signal.aborted) box.textContent = 'Не удалось получить подсказки. Выберите папку вручную.';
+  }
+}
+
 /* выбор папки */
-function pickFolder({ title, current = null, exclude = new Set(), allowRoot = false }) {
-  let selected = current;
+function pickFolder({ title, current = null, exclude = new Set(), allowRoot = false, doc = null }) {
+  const smart = doc?.status === 'indexed' && !state.cfg.read_only && (doc.folder === INBOX || doc.auto || doc.needs_review);
+  const controller = smart ? new AbortController() : null;
+  let selected = smart ? null : current;
   return dialog({
-    title, ok: 'Выбрать',
-    bodyHtml: '<div class="pick"></div>',
+    title, ok: smart ? 'Переместить' : 'Выбрать',
+    bodyHtml: (smart ? `<div class="sort-reason"></div>
+      <h4>Подходящие папки</h4>
+      <div class="sort-suggestions" aria-live="polite">Подбираем папки…</div>
+      <h4>Все папки</h4>` : '') + '<div class="pick"></div>',
     onMount(dlg) {
       const box = $('.pick', dlg);
-      const draw = () => {
-        box.innerHTML = '';
-        const add = (id, name, depth, icon, disabled) => {
-          const b = el('button', { type: 'button' });
-          b.style.paddingLeft = (8 + depth * 18) + 'px';
-          b.innerHTML = `${icon}<span>${esc(name)}</span>`;
-          if (selected === id) b.classList.add('sel');
-          b.disabled = !!disabled;
-          b.onclick = () => { selected = id; draw(); };
-          box.appendChild(b);
-        };
-        if (allowRoot) add(ROOT, 'Все файлы (корень)', 0, ICON.home, false);
-        const walk = (pid, depth) => {
-          for (const f of childrenOf(pid)) {
-            add(f.id, f.name, depth, f.id === INBOX ? ICON.inbox : ICON.folder, exclude.has(f.id));
-            walk(f.id, depth + 1);
-          }
-        };
-        walk(null, allowRoot ? 1 : 0);
+      const ok = $('[data-x=ok]', dlg);
+      const mark = b => {
+        const active = b.dataset.dest === selected;
+        b.classList.toggle('sel', active);
+        b.setAttribute('aria-pressed', String(active));
       };
-      draw();
+      const bind = (b, id) => {
+        b.dataset.dest = id;
+        mark(b);
+        b.onclick = () => {
+          selected = id;
+          ok.disabled = false;
+          if (smart) ok.textContent = id === doc.folder ? 'Оставить здесь' : 'Переместить';
+          $('.dlg-err', dlg).textContent = '';
+          $$('[data-dest]', dlg).forEach(mark);
+        };
+      };
+      const add = (id, name, depth, icon, disabled) => {
+        const b = el('button', { type: 'button' }, icon);
+        const here = smart && id === doc.folder;
+        b.style.paddingLeft = (8 + depth * 18) + 'px';
+        b.append(el('span', { text: here ? name + ' · сейчас здесь' : name }));
+        b.disabled = disabled || (here && (!doc.needs_review || id === INBOX));
+        bind(b, id);
+        box.appendChild(b);
+      };
+      if (allowRoot) add(ROOT, 'Все файлы (корень)', 0, ICON.home, false);
+      const walk = (pid, depth) => {
+        for (const f of childrenOf(pid)) {
+          add(f.id, f.name, depth, f.id === INBOX ? ICON.inbox : ICON.folder, exclude.has(f.id));
+          walk(f.id, depth + 1);
+        }
+      };
+      walk(null, allowRoot ? 1 : 0);
+      if (smart) {
+        dlg.classList.add('wide', 'sort-dialog');
+        ok.disabled = true;
+        $('[data-x=cancel]', dlg).focus();
+        suggestFolders(dlg, doc, bind, controller.signal);
+      }
     },
     validate: (d) => { if (!selected) return 'Выберите папку'; d._value = selected; return null; },
-  });
+  }).finally(() => controller?.abort());
 }
 
 /* ---- данные ---- */
@@ -202,7 +263,7 @@ async function refresh({ quiet = false } = {}) {
       const p = prev.get(d.id);
       if (p && p.want_sort && !p.auto && d.auto && d.status === 'indexed') {
         toast(d.folder === INBOX ? `«${d.name}»: папка не определена, файл остался во «Входящих»` :
-          `«${d.name}» → ${pathText(d.folder)} (${Math.round(d.confidence * 100)}%)`);
+          `«${d.name}» → ${pathText(d.folder)}`);
       }
       if (p && p.status === 'processing' && d.status === 'error') toast(`Не удалось обработать «${d.name}»: ${d.error}`, true);
     }
@@ -433,8 +494,14 @@ function docRow(d) {
   if (d.kind !== 'pdf') chips.push('<span class="chip'+(d.grid?' chip-ok':'')+'">'+esc(d.kind.toUpperCase())+'</span>');
   if (d.ocr_pages) chips.push(`<span class="chip chip-ocr" title="Страниц, распознанных через OCR: ${d.ocr_pages}">OCR</span>`);
   if (d.tables) chips.push(`<span class="chip" title="Таблиц, разобранных на ячейки">таблиц: ${d.tables}</span>`);
-  if (d.auto && d.folder !== INBOX && !d.needs_review) chips.push(`<span class="chip chip-ok" title="${esc(d.reason)}">автосортировка · ${Math.round(d.confidence * 100)}%</span>`);
-  if (d.needs_review) chips.push(`<button class="chip chip-warn" type="button" data-review title="${esc(d.reason)}">проверить${d.confidence ? ' · ' + Math.round(d.confidence * 100) + '%' : ''}</button>`);
+  if (d.needs_review || (d.auto && d.folder !== INBOX)) {
+    const label = d.needs_review ? 'проверить' : 'автосортировка';
+    const cls = d.needs_review ? 'chip-warn' : 'chip-ok';
+    const title = esc(d.reason || (d.needs_review ? 'Нужна проверка папки' : 'Папка выбрана автоматически'));
+    chips.unshift(state.cfg.read_only
+      ? `<span class="chip ${cls}" title="${title}">${d.needs_review ? 'требует проверки' : label}</span>`
+      : `<button class="chip ${cls}" type="button" data-review title="${title}&#10;Нажмите, чтобы выбрать папку">${label}</button>`);
+  }
   if (d.warnings.length) chips.push(`<span class="chip chip-warn" title="${esc(d.warnings.join('\n'))}">предупреждение</span>`);
   chips.push(...termChips(d));
   if (d.superseded_by) chips.push(`<button class="chip chip-warn" type="button" data-new title="Открыть актуальную редакцию">заменён: ${esc(d.superseded_by_name || '')}</button>`);
@@ -530,15 +597,23 @@ async function deleteFolder(f) {
   } catch (e) { toast(e.message, true); }
 }
 async function moveDocDialog(d) {
-  const t = await pickFolder({ title: `Переместить «${d.name}»`, current: d.folder });
-  if (t) moveDoc(d.id, t);
+  if (state.cfg.read_only) return;
+  const t = await pickFolder({ title: `Переместить «${d.name}»`, current: d.folder, doc: d });
+  if (!t || (t === d.folder && !d.needs_review)) return;
+  if (state.docs.find(x => x.id === d.id)?.folder !== d.folder) return toast('Расположение файла уже изменилось', true);
+  return moveDoc(d.id, t);
 }
 async function moveDoc(id, folder) {
   const from=state.docs.find(d=>d.id===id)?.folder;
   try {
     await api('PATCH', `/api/docs/${id}`, { folder });
     await refresh({quiet:true});
-    library11.undo(`Перемещено в «${pathText(folder)}»`,()=>api('PATCH','/api/docs/'+id,{folder:from}));
+    if (from === folder) return toast(`Папка «${pathText(folder)}» подтверждена`);
+    library11.undo(`Перемещено в «${pathText(folder)}»`, async () => {
+      await refresh({quiet:true});
+      if (state.docs.find(d => d.id === id)?.folder !== folder) throw Error('Расположение файла уже изменилось');
+      await api('PATCH', '/api/docs/' + id, {folder:from});
+    });
   }
   catch (e) { toast(e.message, true); }
 }
@@ -713,7 +788,7 @@ async function uploadFiles(files, { folder = null } = {}) {
   for (const f of accepted) { if (await uploadOne(f, target, auto)) ok++; }
   if (ok) {
     await refresh({ quiet: true });
-    toast(auto ? `Загружено: ${ok}. После распознавания файлы будут разложены по содержанию` :
+    toast(auto ? `Загружено: ${ok}. После распознавания подберём папки по названию и содержимому` :
       `Загружено: ${ok} → «${pathText(target)}»`);
   }
 }
@@ -2240,10 +2315,15 @@ function applyBrand() {
   const locked = !!state.cfg.read_only;
   document.body.classList.toggle('read-only', locked);
   $('#settingsBtn').hidden = locked;
-  $('#uploadBtn').title = state.cfg.auto_sort ? 'Загрузить с автосортировкой по содержанию' : 'Загрузить в текущую папку';
+  $('#uploadBtn').title = state.cfg.auto_sort ? 'Загрузить с автосортировкой по названию и содержимому' : 'Загрузить в текущую папку';
   const name = state.cfg.app_name || 'Хранилище документов';
   const b = $('#brandName'); if (b) b.textContent = name + (locked ? ' · Только чтение' : '');
   document.title = name + ' · Handbook ' + state.cfg.version;
+}
+
+function autoSortHint(storage) {
+  const source = storage ? 'Переносит файлы из «Входящих» в папки хранилища.' : 'Распределяет загруженные файлы по папкам.';
+  return `${source} Учитывает названия папок, имена и содержимое файлов в них. Спорные случаи отмечает для проверки.`;
 }
 
 function runWizard() {
@@ -2356,7 +2436,7 @@ function runWizard() {
       const body = el('div', {});
       const opt = (title, hint, ctrl) => `<div class="wiz-opt"><div class="o-txt"><b>${title}</b><small>${hint}</small></div>${ctrl}</div>`;
       body.innerHTML =
-        opt('Автосортировка', st ? 'Файлы, которые попадают в папку «Входящие» (загрузкой или копированием), раскладываются по другим папкам хранилища по содержанию. Папка «Входящие» создаётся при необходимости. Выключено: ничего не переносится.' : 'Загруженные файлы раскладываются по папкам по содержанию.',
+        opt('Автосортировка', autoSortHint(st),
           `<label class="switch"><input type="checkbox" id="wzAuto" ${W.auto_sort ? 'checked' : ''}></label>`) +
         (st ? opt('Проверять папку на изменения', 'Файлы, добавленные, перенесённые или удалённые снаружи (в проводнике, через синхронизацию), подхватываются сами.',
           `<select id="wzScan">${[[10, 'каждые 10 секунд'], [30, 'каждые 30 секунд'], [300, 'каждые 5 минут'], [0, 'только вручную']].map(([v, t]) => `<option value="${v}" ${W.scan_interval === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`) : '') +
@@ -2393,7 +2473,7 @@ async function openSettings() {
   const body = `<label class="fld" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--fg-muted);margin-bottom:8px">Название
       <input class="dlg-input" id="stName" maxlength="40" value="${esc(c.app_name)}"></label>
     <div class="set-info">${st ? (c.local ? 'Подключена папка: <b>' + esc(c.root) + '</b>' : 'Подключена папка на сервере') : 'Учебный набор документов'}</div>` +
-    row('Автосортировка', st ? 'Новые файлы во «Входящих» раскладываются по другим папкам по содержанию.' : 'Загруженные файлы раскладываются по содержанию.',
+    row('Автосортировка', autoSortHint(st),
       `<label class="switch"><input type="checkbox" id="stAuto" ${c.auto_sort ? 'checked' : ''}></label>`) +
     (st ? row('Проверка изменений', 'Как часто смотреть, что изменилось в папке снаружи.',
       `<select id="stScan">${[[10, '10 секунд'], [30, '30 секунд'], [300, '5 минут'], [0, 'вручную']].map(([v, t]) => `<option value="${v}" ${c.scan_interval === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`) : '') +
@@ -2491,7 +2571,7 @@ const desk=createWorkspace({seamlessCopy,actions11:{
 });
 const printDesk = createPrintDesk({api,toast,state,current:()=>V,pageNumber:curPage});
 const library11 = createLibrary11({state,store,api,toast,el,$,refresh,render,viewer11,desk,printDesk,current:()=>V,open:openViewer});
-const files11 = createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,library11,pickFolder,
+const files11 = createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,library11,pickFolder,moveDocDialog,
   descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,preview:doc=>viewer11.quick(doc)});
 init();
 })();

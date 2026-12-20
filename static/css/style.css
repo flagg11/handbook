@@ -158,6 +158,20 @@ button.chip:hover{filter:brightness(.95);}
 .pick button:hover{background:var(--surface-2);}
 .pick button.sel{background:var(--accent-soft); color:var(--accent); font-weight:600;}
 .pick button:disabled{opacity:.4; cursor:default;}
+.sort-dialog{min-width:0; overflow-wrap:anywhere;}
+.sort-dialog h3{max-height:26vh; overflow:auto; flex-shrink:0;}
+.sort-dialog h4{margin:12px 0 6px; font-size:13px; color:var(--fg);}
+.sort-dialog .pick{max-height:min(28vh,245px);}
+.sort-dialog .pick svg,.sort-suggestions svg{flex-shrink:0;}
+.sort-dialog .dlg-err:empty{display:none;}
+.sort-reason,.sort-suggestions{font-size:13px;}
+.sort-reason strong{display:block; color:var(--fg);}
+.sort-suggestions{display:grid; gap:5px;}
+.sort-suggestions button{display:flex; align-items:center; gap:9px; text-align:left; padding:8px 10px; font:inherit; line-height:1.35;
+  background:var(--surface); color:var(--fg); border:1px solid var(--border); border-radius:9px;}
+.sort-suggestions button:hover{background:var(--surface-2);}
+.sort-suggestions button.sel{border-color:var(--accent); background:var(--accent-soft); color:var(--accent);}
+.sort-suggestions small{display:block; margin-top:2px; color:var(--fg-muted); font-size:12px;}
 .toast{position:fixed; left:50%; bottom:26px; transform:translateX(-50%); background:#1B2234; color:#fff; padding:11px 18px; border-radius:10px; box-shadow:var(--shadow); z-index:120; max-width:min(560px,92vw); font-size:13.5px;}
 .toast.err{background:var(--bad-fg);}
 

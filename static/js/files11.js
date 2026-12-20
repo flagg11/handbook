@@ -1,6 +1,6 @@
 /* Handbook 1.1. Selection lives only in the current list. Tags and pins use the
    same metadata as search. All operations act on IDs, never on displayed names. */
-function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,library11,
+function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,library11,moveDocDialog,
                         pickFolder,descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,preview}) {
   const table=$('#fileTable'), rows=$('#fileRows'), head=$('.file-row--head',table);
   // renderMain clears toolbarInfo. Reuse the original button and its handler.
@@ -200,6 +200,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
 
   async function moveItems(items) {
     if(!items.length||moving||readOnly())return;
+    if(items.length===1&&!items[0].folder)return moveDocDialog(items[0].data);
     const folders=items.filter(x=>x.folder);
     if(folders.some(x=>x.data.system))return toast('Системные папки нельзя перемещать',true);
     const exclude=new Set();

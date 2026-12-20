@@ -101,6 +101,7 @@ def init_db():
         con.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + techindex.SCHEMA + """
             CREATE TABLE IF NOT EXISTS hb_jobs(doc_id TEXT PRIMARY KEY, state TEXT, options TEXT,
                 error TEXT DEFAULT '', updated REAL, attempts INTEGER DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS jobs_waiting ON hb_jobs(state,updated);
             CREATE TABLE IF NOT EXISTS hb_edits(id INTEGER PRIMARY KEY, doc_id TEXT, chunk_id INTEGER,
                 page INTEGER, kind TEXT, original TEXT, revised TEXT, state TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
             CREATE INDEX IF NOT EXISTS edits_doc ON hb_edits(doc_id, state);
@@ -122,9 +123,14 @@ def init_db():
             con.execute("ALTER TABLE chunks ADD COLUMN geom TEXT")
         for table, col, decl in (("folders", "rel", "TEXT"), ("docs", "rel", "TEXT"), ("docs", "mtime", "REAL"),
                                  ("docs", "sha256", "TEXT"), ("docs", "valid_until", "TEXT"), ("docs", "review_until", "TEXT"),
-                                 ("docs", "superseded_by", "TEXT"), ("docs", "edition", "TEXT")):
+                                 ("docs", "superseded_by", "TEXT"), ("docs", "edition", "TEXT"),
+                                 ("docs", "sort_manual", "INTEGER DEFAULT 0")):
             if col not in [r[1] for r in con.execute(f"PRAGMA table_info({table})")]:  # база до режима с подключённой папкой
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        # Корзина хранит снимки строк docs в том же порядке столбцов.
+        archived = [r[1] for r in con.execute("PRAGMA table_info(hb_trash_docs)")]
+        if archived and "sort_manual" not in archived:
+            con.execute("ALTER TABLE hb_trash_docs ADD COLUMN sort_manual INTEGER DEFAULT 0")
         techindex.migrate(con)
         con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
@@ -490,8 +496,10 @@ def move_document(doc_id, folder_id, auto=False, confidence=0.0, reason="", need
             raise ValueError("Папка назначения не найдена")
         if not con.execute("SELECT 1 FROM docs WHERE id=?", (doc_id,)).fetchone():
             raise LookupError("Файл не найден")
-        con.execute("UPDATE docs SET folder=?, auto=?, confidence=?, reason=?, needs_review=? WHERE id=?",
-                    (folder_id, 1 if auto else 0, confidence, reason, 1 if needs_review else 0, doc_id))
+        con.execute("""UPDATE docs SET folder=?, auto=?, confidence=?, reason=?, needs_review=?,
+                       sort_manual=?, want_sort=0 WHERE id=?""",
+                    (folder_id, int(auto), confidence, reason, int(needs_review),
+                     int(not auto and folder_id != INBOX), doc_id))
 
 
 def rename_document(doc_id, name):
@@ -1395,13 +1403,16 @@ def st_update_folder(fid, **fields):
         con.execute(f"UPDATE folders SET {', '.join(c + '=?' for c in cols)} WHERE id=?", [fields[c] for c in cols] + [fid])
 
 
-def st_update_doc(doc_id, **fields):
+def st_update_doc(doc_id, *, manual_move=False, **fields):
     allowed = {"folder", "name", "path", "rel", "size_bytes", "mtime", "want_sort"}
-    cols = [k for k in fields if k in allowed]
-    if not cols:
+    fields = {k: v for k, v in fields.items() if k in allowed}
+    if manual_move:
+        fields.update(auto=0, confidence=0, reason="", needs_review=0, want_sort=0,
+                      sort_manual=int(fields["folder"] != INBOX))
+    if not fields:
         return
     with connect() as con:
-        con.execute(f"UPDATE docs SET {', '.join(c + '=?' for c in cols)} WHERE id=?", [fields[c] for c in cols] + [doc_id])
+        con.execute(f"UPDATE docs SET {', '.join(c + '=?' for c in fields)} WHERE id=?", (*fields.values(), doc_id))
 
 
 def st_delete_folders(ids):

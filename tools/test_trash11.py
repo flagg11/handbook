@@ -90,6 +90,21 @@ class Trash(unittest.TestCase):
         self.restore(trash_id, 404)
         self.assertEqual(self.client.get("/api/trash").json, [])
 
+    @unittest.skipIf(sqlite3.sqlite_version_info < (3, 35), "SQLite без DROP COLUMN")
+    def test_autosort_migration_preserves_existing_trash(self):
+        fid = self.folder()
+        self.doc("a", fid)
+        key = self.remove("a")
+        with hb.index.connect() as c:
+            for table in ("docs", "hb_trash_docs"):
+                c.execute(f"ALTER TABLE {table} DROP COLUMN sort_manual")
+        hb.index.init_db()
+        self.restore(key)
+        self.assertFalse(hb.index.get_document("a")["sort_manual"])
+        hb.index.move_document("a", fid)
+        self.restore(self.remove("a"))
+        self.assertTrue(hb.index.get_document("a")["sort_manual"])
+
     def test_storage_folder_conflict(self):
         self.cfg["mode"] = "storage"
         fid = self.folder()

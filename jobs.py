@@ -52,7 +52,14 @@ def claim():
         c.execute("BEGIN IMMEDIATE")
         if paused(c):
             return
-        row = c.execute("SELECT * FROM hb_jobs WHERE state='waiting' ORDER BY updated LIMIT 1").fetchone()
+        # После паузы или перезапуска во «Входящих» уже могут ждать файлы,
+        # которым для распределения нужны ещё не проиндексированные образцы.
+        row = c.execute("""SELECT j.* FROM hb_jobs j JOIN docs d ON d.id=j.doc_id
+            WHERE j.state='waiting' AND NOT (d.folder=? AND d.want_sort=1)
+            ORDER BY j.updated, j.rowid LIMIT 1""", (db.INBOX,)).fetchone()
+        if not row:
+            row = c.execute("""SELECT * FROM hb_jobs WHERE state='waiting'
+                ORDER BY updated, rowid LIMIT 1""").fetchone()
         if row:
             c.execute("UPDATE hb_jobs SET state='running',attempts=attempts+1,updated=? WHERE doc_id=?",
                       (time.time(),row['doc_id']))
@@ -166,4 +173,6 @@ def publish(doc, result, digest, span=None, reset=False):
             (digest,'\n'.join(dict.fromkeys(warnings)),*([key]*6)))
         c.execute("UPDATE hb_jobs SET state='done',error='',updated=? WHERE doc_id=?", (time.time(),key))
     db.bump_vocab()
+    # Пользователь мог отменить распределение уже во время чтения файла.
+    return bool(current['want_sort'])
 

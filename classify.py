@@ -1,10 +1,10 @@
-# автосортировка по папкам, только по тексту (имя файла не смотрим).
-# оценка папки: заголовок + ключевые слова + похожесть на то, что в ней уже лежит.
-# не уверены - остаётся во «Входящих» с пометкой; если колеблются соседние папки - кладём в раздел выше
+"""Распределение документов по пользовательским папкам и правилам учебной библиотеки."""
 import math
 import re
 from collections import Counter
+from dataclasses import dataclass
 
+import filing
 import searchindex as si
 
 HEAD_CHARS = 500
@@ -92,18 +92,21 @@ FOLDER_TREE = [
     (si.INBOX, None, "Входящие", None, True),
 ]
 
-_counts = {}  # doc_id -> счётчик основ слов
+_counts = {}  # счётчики основ слов для учебных правил
+_profiles = {}  # компактные признаки примеров только из последнего снимка
 
 
 def forget(doc_id):
-    _counts.pop(doc_id, None)
+    _counts.pop((si.DB_PATH, doc_id), None)
+    _profiles.pop((si.DB_PATH, doc_id), None)
 
 
 def _doc_counts(doc_id):
-    if doc_id not in _counts:
+    key = (si.DB_PATH, doc_id)
+    if key not in _counts:
         parts = si.document_text(doc_id)
-        _counts[doc_id] = Counter(s for p in parts for s in si.stems(p["title"] + " " + p["text"]) if s not in si.STOP)
-    return _counts[doc_id]
+        _counts[key] = Counter(s for p in parts for s in si.stems(p["title"] + " " + p["text"]) if s not in si.STOP)
+    return _counts[key]
 
 
 def _vector(counts, idf):
@@ -112,19 +115,60 @@ def _vector(counts, idf):
     return {s: v / norm for s, v in vec.items()}
 
 
-def _effective_hints(folder, rows):
-    h = folder.get("hints")
-    if h:
-        return h
-    words = [w for w in si.WORD_RE.findall(folder["name"]) if len(w) >= 3 and w.lower() not in si.STOP]
-    return {"head": [], "kw": words, "sat": 1.5}
+def clear():
+    _counts.clear()
+    _profiles.clear()
+    filing.signature.cache_clear()
 
 
-def _is_target(folder, rows):
-    if folder["id"] == si.INBOX:
-        return False
-    has_children = any(r["parent_id"] == folder["id"] for r in rows)
-    return (not has_children) or bool(folder.get("hints"))
+@dataclass
+class Catalog:
+    folders: dict
+    rules: list
+    examples: dict
+    docs: list
+
+
+def build_catalog():
+    """Один набор примеров на весь разбор Входящих. Автоматические решения не служат примерами."""
+    global _profiles
+    rows = si.list_folders()
+    fmap = {r["id"]: r for r in rows}
+    parents = {r["parent_id"] for r in rows}
+    skipped = set(si.descendants(si.INBOX, rows))
+    targets = [r for r in rows if not r["system"] and r["id"] not in skipped]
+    rules = [r for r in targets if r["hints"]]
+    examples = {r["id"]: [] for r in targets if not r["hints"] and r["id"] not in parents}
+    docs = []
+    previous, profiles = _profiles, {}
+    with si.connect() as con:
+        con.execute("BEGIN")
+        # В режиме чтения индекс 1.2.0 ещё не содержит отметку ручного переноса.
+        manual = "d.sort_manual" if any(r[1] == "sort_manual" for r in con.execute("PRAGMA table_info(docs)")) else "0"
+        # Изменения идентификаторов фрагментов и правок учитывают даже повторное
+        # распознавание части файла, когда отпечаток оригинала остаётся прежним.
+        for row in con.execute(f"""SELECT d.id,d.folder,d.name,{manual},d.sha256,
+                (SELECT max(id) FROM chunks WHERE doc_id=d.id),
+                (SELECT max(id) FROM hb_edits WHERE doc_id=d.id AND state='active')
+                FROM docs d WHERE d.status='indexed' AND d.auto=0 AND d.needs_review=0
+                AND d.folder<>? AND coalesce(d.superseded_by,'')='' ORDER BY d.id""", (si.INBOX,)):
+            key, fid, name, moved, digest, revision, edit = row
+            if fid in skipped or fid not in fmap or fmap[fid]["system"]:
+                continue
+            doc = {"id": key, "folder": fid, "name": name}
+            if rules:
+                docs.append(doc)
+            if fmap[fid]["hints"] or (rules and fid in parents):
+                continue
+            cache_key = si.DB_PATH, key
+            version = name, digest, revision, edit
+            cached = previous.get(cache_key)
+            if not cached or cached[0] != version:
+                cached = version, filing.profile(con, doc)
+            profiles[cache_key] = cached
+            examples.setdefault(fid, []).append((key, name, bool(moved), cached[1]))
+    _profiles = profiles
+    return Catalog(fmap, rules, examples, docs)
 
 
 def _ancestors(fid, fmap):
@@ -135,14 +179,12 @@ def _ancestors(fid, fmap):
     return chain
 
 
-def classify_parts(head, body_counts, exclude=None, doc_id=None):
-    rows = si.list_folders()
-    fmap = {r["id"]: r for r in rows}
-    targets = [r for r in rows if _is_target(r, rows)]
+def _rule_candidates(head, body_counts, catalog, doc_id):
+    targets, fmap = catalog.rules, catalog.folders
     head_l = head.lower()
     head_stems = set(si.stems(head))
 
-    docs = [d for d in si.list_documents() if d["status"] == "indexed" and d["id"] != exclude]
+    docs = [d for d in catalog.docs if d["id"] != doc_id]
     n_docs = len(docs) + 1
     df = Counter()
     for d in docs:
@@ -153,13 +195,11 @@ def classify_parts(head, body_counts, exclude=None, doc_id=None):
 
     members = {}
     for d in docs:
-        if d["id"] == doc_id:
-            continue
         members.setdefault(d["folder"], []).append(d["id"])
 
     out = []
     for f in targets:
-        hints = _effective_hints(f, rows)
+        hints = f["hints"]
         # заголовок
         # в самом начале (название) вес полный, дальше слабый - акт может ссылаться на «ТК-027»
         head_hit, head_score = None, 0.0
@@ -199,49 +239,81 @@ def classify_parts(head, body_counts, exclude=None, doc_id=None):
     # уедет в ТК по вентиляции
     if any(c["head_score"] >= 1.0 for c in out):
         for c in out:
-            if c["head_score"] < 1.0 and _effective_hints(fmap[c["folder"]], rows).get("head"):
+            if c["head_score"] < 1.0 and fmap[c["folder"]]["hints"].get("head"):
                 c["score"] = round(c["score"] * HEAD_MISS_PENALTY, 3)
-    out.sort(key=lambda c: -c["score"])
-    return out, fmap
-
-
-def decide(cands, fmap):
-    if not cands:
-        return {"folder": si.INBOX, "confidence": 0.0, "review": True, "reason": "Нет подходящих папок", "candidates": []}
-    best = cands[0]
-    second = cands[1] if len(cands) > 1 else None
-    margin = best["score"] - (second["score"] if second else 0.0)
-
-    def why(c):
+    for c in out:
         bits = []
         if c["head"]:
             bits.append(f"заголовок «{c['head']}»")
         if c["words"]:
-            bits.append("слова: " + ", ".join(c["words"][:5]))
+            bits.append("ключевые слова " + ", ".join(c["words"][:5]))
         if c["similar_docs"] and c["similar"] >= 0.15:
-            bits.append(f"похож на файлы папки ({c['similar']:.2f})")
-        return "; ".join(bits) or "совпадений нет"
-
-    top = [{"folder": c["folder"], "name": c["name"], "score": c["score"]} for c in cands[:3]]
-    if best["score"] < ACCEPT:
-        return {"folder": si.INBOX, "confidence": best["score"], "review": True, "candidates": top,
-                "reason": f"Не удалось определить папку: лучший вариант «{best['name']}» ({int(best['score'] * 100)}%)"}
-    if margin < MARGIN and second:
-        pa, pb = _ancestors(best["folder"], fmap), _ancestors(second["folder"], fmap)
-        common = next((x for x in pa if x in pb), None)
-        if common and common != best["folder"]:
-            return {"folder": common, "confidence": best["score"], "review": True, "candidates": top,
-                    "reason": f"Подходят «{best['name']}» и «{second['name']}» - помещён в общий раздел"}
-        return {"folder": si.INBOX, "confidence": best["score"], "review": True, "candidates": top,
-                "reason": f"Два равных варианта: «{best['name']}» и «{second['name']}»"}
-    return {"folder": best["folder"], "confidence": best["score"], "review": best["score"] < 0.55,
-            "reason": why(best), "candidates": top}
+            bits.append("похож на файлы папки")
+        c["reason"] = ", ".join(bits) or "слабое сходство с текстом"
+    return sorted(out, key=lambda c: -c["score"])
 
 
-def classify_document(doc_id, exclude_self_from_learning=True):
-    parts = si.document_text(doc_id)
-    full = "\n".join(p["text"] for p in parts)
-    head = full[:HEAD_CHARS]
-    counts = _doc_counts(doc_id)
-    cands, fmap = classify_parts(head, counts, exclude=doc_id if exclude_self_from_learning else None, doc_id=doc_id)
-    return decide(cands, fmap)
+def _options(cands, fmap):
+    return [dict(folder=c["folder"], name=c["name"], score=c["score"], reason=c["reason"],
+                 path=si.folder_path(c["folder"], fmap)) for c in cands[:3] if c["score"] > 0]
+
+
+def decide(cands, fmap, custom=False):
+    top = _options(cands, fmap)
+    if not top:
+        return {"folder": si.INBOX, "confidence": 0.0, "review": True, "reason": "Нет подходящих папок", "candidates": []}
+    best = cands[0]
+    second = cands[1] if len(cands) > 1 else None
+    margin = round(best["score"] - (second["score"] if second else 0.), 3)
+    result = dict(folder=si.INBOX, confidence=best["score"], review=True, candidates=top)
+    if custom:
+        names = {c["folder"] for c in cands if c.get("title")}
+        headings = {c["folder"] for c in cands if c.get("heading")}
+        if names and headings and names.isdisjoint(headings):
+            return dict(result, reason="Имя файла и заголовок указывают на разные папки")
+        # Явное исправление для конкретной серии важнее общего названия
+        # папки. При двух разных ручных решениях снова спрашиваем пользователя.
+        if best.get("manual") and not any(c.get("manual") for c in cands[1:]):
+            return dict(result, folder=best["folder"], review=False, reason=best["reason"])
+    if best["score"] < (filing.ACCEPT if custom else ACCEPT):
+        return dict(result, reason=f"Недостаточно совпадений для переноса в «{top[0]['path']}»")
+    if second and margin < (filing.MARGIN if custom else MARGIN):
+        if not custom:
+            pa, pb = _ancestors(best["folder"], fmap), _ancestors(second["folder"], fmap)
+            common = next((x for x in pa if x in pb), None)
+            if common and common != best["folder"]:
+                return dict(result, folder=common, reason=f"Подходят «{best['name']}» и «{second['name']}», выбран общий раздел")
+        return dict(result, reason=f"Подходят «{top[0]['path']}» и «{top[1]['path']}»")
+    return dict(result, folder=best["folder"], review=not custom and best["score"] < .55, reason=best["reason"])
+
+
+def classify_document(doc_id, *, catalog=None):
+    catalog = catalog or build_catalog()
+    cands = []
+    if catalog.rules:
+        parts = si.document_text(doc_id)
+        head = "\n".join(p["text"] for p in parts)[:HEAD_CHARS]
+        cands = _rule_candidates(head, _doc_counts(doc_id), catalog, doc_id)
+    if not catalog.examples:
+        return decide(cands, catalog.folders)
+
+    with si.connect() as con:
+        row = con.execute("SELECT id,name FROM docs WHERE id=?", (doc_id,)).fetchone()
+        if not row:
+            raise LookupError("Файл не найден")
+        src = filing.profile(con, dict(row))
+    custom = [filing.candidate(src, doc_id, catalog.folders[fid], examples)
+              for fid, examples in catalog.examples.items()]
+    if cands:
+        # В учебном режиме можно добавлять собственные папки. Правила образуют
+        # самостоятельный вариант с прежним порогом и общим разделом при ничьей.
+        rule = decide(cands, catalog.folders)
+        if rule["folder"] != si.INBOX:
+            fid = rule["folder"]
+            custom.append(dict(folder=fid, name=catalog.folders[fid]["name"], reason=rule["reason"],
+                               score=.82 if rule["review"] else .9, rule=rule))
+    custom.sort(key=lambda c: -c["score"])
+    result = decide(custom, catalog.folders, custom=True)
+    if "rule" in custom[0] and result["folder"] != si.INBOX:
+        return dict(custom[0]["rule"], candidates=result["candidates"])
+    return result

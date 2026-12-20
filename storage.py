@@ -28,7 +28,7 @@ DEFAULTS = {
 }
 
 _cfg_lock = threading.Lock()
-_sync_lock = threading.Lock()
+_sync_lock = threading.RLock()
 _cfg = None
 rev = 0  # растёт при любом изменении файлов, по нему фронт обновляется
 state = {"scanning": False, "last_scan": None, "error": ""}
@@ -314,8 +314,15 @@ def ensure_inbox():
         index.st_retag_folder(existing["id"], index.INBOX)
         index.st_update_folder(index.INBOX, system=1)
         return
-    path = abs_of(name)
     try:
+        # На Windows mkdir("Входящие") может открыть уже существующую
+        # «входящие». Ключ rel должен совпасть с именем, которое вернёт _walk.
+        with os.scandir(cfg["root"]) as entries:
+            names = [e.name for e in entries if e.name.casefold() == name.casefold()
+                     and e.is_dir(follow_symlinks=False)]
+        if name not in names and len(names) == 1:
+            name = names[0]
+        path = abs_of(name)
         os.makedirs(path, exist_ok=True)
     except OSError:
         return
@@ -349,6 +356,7 @@ def sync(submit):
             unknown = lambda r: any(r == f or r.startswith(f + "/") for f in failed)
             changed = False
             fol = {f["rel"]: f for f in index.st_folders()}
+            previous_folders = set(fol) | {""}
 
             # сначала родители
             for rel in sorted(dirs, key=lambda r: r.count("/")):
@@ -394,11 +402,13 @@ def sync(submit):
                     if d["folder"] != folder_of(rel) or d["path"] != path:
                         index.st_update_doc(d["id"], folder=folder_of(rel), path=path)
                         changed = True
-            # если файл перенесли снаружи - узнаём по размеру и времени, чтобы не терять индекс
+            # У нескольких отчётов могут совпадать размер и время сохранения.
+            # Переносим индекс вместе с файлом только после сверки отпечатка.
             for rel in list(fresh):
                 path, size, mtime = files[rel]
-                match = next((g for g in gone if g["size_bytes"] == size and abs((g["mtime"] or 0) - mtime) <= 1), None)
-                if match:
+                candidates = [g for g in gone if g["sha256"] and g["size_bytes"] == size
+                              and abs((g["mtime"] or 0) - mtime) <= 1]
+                if candidates:
                     digest = hashlib.sha256()
                     try:
                         with open(path, "rb") as stream:
@@ -407,12 +417,27 @@ def sync(submit):
                     except OSError:
                         state["error"] = "Перенос файла не подтверждён. Повторим проверку"
                         return changed
-                    if digest.hexdigest() != match["sha256"]:
+                    fingerprint = digest.hexdigest()
+                    matches = [g for g in candidates if g["sha256"] == fingerprint]
+                    if not matches:
                         continue
+                    name = os.path.basename(rel)
+                    match = next((g for g in matches if g["name"] == name), matches[0])
                     gone.remove(match)
                     fresh.remove(rel)
-                    index.st_update_doc(match["id"], folder=folder_of(rel), name=os.path.basename(rel), path=path, rel=rel)
+                    fid = folder_of(rel)
+                    old_parent = match["rel"].rpartition("/")[0]
+                    # Переименование файла или целой папки не подтверждает
+                    # выбор категории. У файлов в корне родитель виртуальный.
+                    new_parent = rel.rpartition("/")[0]
+                    moved = match["folder"] != fid and (
+                        not old_parent or old_parent in dirs or new_parent in previous_folders)
+                    index.st_update_doc(match["id"], manual_move=moved, folder=fid, name=name, path=path, rel=rel)
                     changed = True
+            # У ещё не проиндексированного файла нет отпечатка. Не переносим
+            # его индекс по догадке, но учитываем вероятный возврат во Входящие.
+            unindexed = {(g["name"], g["size_bytes"], g["mtime"]) for g in gone
+                         if not g["sha256"] and g["folder"] != index.INBOX}
             for g in gone:
                 with index.connect() as c:
                     edited = c.execute("SELECT 1 FROM chunks WHERE doc_id=? AND edited=1 UNION ALL SELECT 1 FROM hb_edits WHERE doc_id=? LIMIT 1",
@@ -423,12 +448,17 @@ def sync(submit):
                 index.delete_document(g["id"])
                 _drop_caches(g["id"])
                 changed = True
+            if cfg["auto_sort"]:
+                # submit сразу запускает обработку, поэтому одного приоритета
+                # в очереди мало, пока сканер ещё только добавляет образцы.
+                fresh.sort(key=lambda rel: folder_of(rel) == index.INBOX)
             for rel in fresh:
                 path, size, mtime = files[rel]
                 fid = folder_of(rel)
                 doc_id = "s-" + uuid.uuid4().hex[:12]
+                sort = cfg["auto_sort"] and fid == index.INBOX and (os.path.basename(rel), size, mtime) not in unindexed
                 index.add_document(doc_id, fid, os.path.basename(rel), path, size, "Хранилище",
-                                   want_sort=bool(cfg["auto_sort"] and fid == index.INBOX), rel=rel, mtime=mtime)
+                                   want_sort=bool(sort), rel=rel, mtime=mtime)
                 submit(doc_id)
                 changed = True
 
