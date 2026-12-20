@@ -22,16 +22,32 @@ function createPrintDesk({api, toast, state, current, pageNumber}) {
     new URLSearchParams({rev: doc.revision || '', ...params}), signal);
   const range = (start, end) => Array.from({length: end - start + 1}, (_, i) => start + i);
   const indices = item => item.pages || range(1, item.doc.pages);
+  const countOf = item => item.pages?.length ?? item.doc.pages;
   const valid = doc => doc && doc.pages > 0 && doc.status === 'indexed';
-  function pagesFrom(text, max) {
+  function pagesFrom(text, max, sheets = false) {
     const set = new Set();
     for (const part of text.split(/[,;]/)) {
       const m = /^\s*(\d+)(?:\s*[-–—]\s*(\d+))?\s*$/.exec(part);
       const a = m && +m[1], b = m && +(m[2] || m[1]);
-      if (!m || a < 1 || a > b || b > max) throw Error('Укажите страницы от 1 до ' + max + ', например 1–3, 5');
+      if (!m || a < 1 || a > b || b > max) {
+        const unit = sheets ? 'листа' : 'страницы';
+        if (max === 1) throw Error('Укажите номер ' + unit + ' 1 или очистите поле.');
+        if (m && a > b) throw Error('Укажите диапазон от меньшего номера к большему.');
+        throw Error('Допустимые номера ' + (sheets ? 'листов' : 'страниц') + ' от 1 до ' + max + '.');
+      }
       for (let n = a; n <= b; n++) set.add(n);
     }
     return [...set];
+  }
+  // Keep the user's order, including disjoint ranges added from search results.
+  function formatPages(pages) {
+    const parts = [];
+    for (let i = 0; i < pages.length; i++) {
+      const start = pages[i];
+      while (pages[i + 1] === pages[i] + 1) i++;
+      parts.push(start === pages[i] ? start : start + '–' + pages[i]);
+    }
+    return parts.join(', ');
   }
   function column(n) {
     let s = '';
@@ -162,7 +178,7 @@ function createPrintDesk({api, toast, state, current, pageNumber}) {
     const box = node('dialog', 'print-panel');
     box.setAttribute('aria-label', title);
     const top = node('header');
-    const close = btn('×', () => box.close(), 'Закрыть');
+    const close = btn('×', () => box.close(), 'Закрыть', 'icon-btn print-close');
     top.append(node('strong', '', title), close);
     const main = node('div', 'print-main');
     const aside = node('section', 'print-options');
@@ -178,36 +194,45 @@ function createPrintDesk({api, toast, state, current, pageNumber}) {
     box.append(top, main, foot);
     const life = new AbortController();
     const ui = active = {box, aside, status, foot, signal: life.signal, busy: false};
-    let view, pageIndex = 0;
+    let view, previewItem, previewPage;
     ui.report = message => {status.textContent = message;};
-    ui.cancel = () => {
+    ui.cancel = message => {
       view?.abort();
+      previewItem = null;
       pager.replaceChildren();
       stage.replaceChildren();
+      if (message) stage.append(node('p', 'print-hint', message));
     };
     ui.preview = async (item, i = 0) => {
-      ui.cancel();
+      const total = countOf(item);
+      const page = item.pages ? item.pages[i] : i + 1;
+      const prev = btn('‹', () => ui.preview(item, i-1), 'Назад');
+      const next = btn('›', () => ui.preview(item, i+1), 'Вперёд');
+      prev.disabled = !i;
+      next.disabled = i === total - 1;
+      const label = (isGrid(item.doc) ? 'Лист ' : 'Стр. ') + page + ' из ' + item.doc.pages;
+      pager.replaceChildren(prev, node('span', '', label), next);
+      // Editing the end of a range only changes navigation, not the page being shown.
+      if (item === previewItem && page === previewPage) return;
+      view?.abort();
+      previewItem = item;
+      previewPage = page;
       view = new AbortController();
       const {signal} = view;
-      const pages = indices(item);
-      pageIndex = i;
-      const prev = btn('‹', () => ui.preview(item, pageIndex-1), 'Назад');
-      const next = btn('›', () => ui.preview(item, pageIndex+1), 'Вперёд');
-      prev.disabled = !i;
-      next.disabled = i === pages.length - 1;
-      const label = (isGrid(item.doc) ? 'Лист ' : 'Стр. ') + pages[i] + ' из ' + item.doc.pages;
-      pager.append(prev, node('span', '', label), next);
       stage.replaceChildren(node('p', 'print-hint', 'Подготовка просмотра…'));
       try {
-        const paper = await render(item, pages[i], signal, true);
+        const paper = await render(item, page, signal, true);
         if (!signal.aborted) {stage.replaceChildren(paper); stage.scrollTop = 0;}
       } catch (e) {
-        if (!signal.aborted) stage.replaceChildren(node('p', 'print-hint', e.message));
+        if (!signal.aborted) {
+          previewItem = null;
+          stage.replaceChildren(node('p', 'print-hint', e.message));
+        }
       }
     };
     ui.print = async items => {
       if (!items.length || ui.busy) return;
-      const count = items.reduce((n, item) => n + indices(item).length, 0);
+      const count = items.reduce((n, item) => n + countOf(item), 0);
       if (count > 100 && !confirm('В комплекте ' + count + ' стр. или листов. Подготовка может занять несколько минут. Продолжить?')) return;
       const output = node('div', 'print-output');
       let done = 0;
@@ -367,7 +392,7 @@ function createPrintDesk({api, toast, state, current, pageNumber}) {
             doc.kind === 'txt' ? 'Печать текста из индекса.' :
             grid ? 'Печатаются значения ячеек без оформления. Пустые строки и столбцы пропускаются, широкие листы делятся на части.' :
             (doc.kind === 'docx' ? 'Печать страниц в представлении Handbook.' : 'Печать оригинальных страниц без подсветки и правок OCR.');
-          ui.report(m === 'table' ? 'Одна таблица' : (grid ? 'Листов ' : 'Страниц ') + indices(item).length);
+          ui.report(m === 'table' ? 'Одна таблица' : (grid ? 'Листов ' : 'Страниц ') + countOf(item));
           append.disabled = print.disabled = false;
           ui.preview(item);
         } catch (e) {
@@ -386,48 +411,145 @@ function createPrintDesk({api, toast, state, current, pageNumber}) {
     const ui = panel(saved ? 'Комплект печати' : 'Печать документов');
     if (!ui) return;
     const {aside, foot} = ui;
+    ui.box.classList.add('print-collection');
     const list = node('div', 'print-items');
     const print = btn('Печать…', () => ui.print(items), null, 'btn btn-primary');
     const more = saved ? btn('Добавить ещё', () => ui.box.close()) : btn('В комплект', () => add(items));
-    let selected = items[0];
-    aside.append(node('p', 'print-hint', saved ?
-      'Добавляйте страницы из разных документов кнопкой «В комплект». Подборка хранится до перезагрузки вкладки.' :
-      'Документы будут напечатаны в указанном порядке. Выберите файл для просмотра.'), list);
+    const editable = item => !item.table && !item.area && (!isGrid(item.doc) || item.doc.kind === 'xlsx');
+    const hint = node('p', 'print-hint', 'Введите номера через запятую, например 1–3, 5. Оставьте поле пустым, чтобы напечатать всё.');
+    aside.append(node('h3', '', 'Порядок печати'), hint, list);
+    if (saved) aside.append(node('p', 'print-hint', 'Комплект хранится до перезагрузки вкладки.'));
     foot.append(more, print);
-    function draw() {
-      if (saved) {
-        updateBasket();
-        if (!hasBasket()) {
-          ui.box.close();
-          return;
-        }
+    // Key by position object, not document ID. A basket can contain the same file twice.
+    const rows = new Map();
+    const plural = new Intl.PluralRules('ru');
+    let selected;
+
+    function summary() {
+      const invalid = items.findIndex(item => item.invalidRange);
+      print.disabled = invalid !== -1;
+      more.disabled = !saved && print.disabled;
+      if (print.disabled) {
+        ui.report('Проверьте номера в позиции ' + (invalid + 1));
+        return;
       }
-      list.replaceChildren();
-      if (!items.includes(selected)) selected = items[0];
-      for (const [i, item] of items.entries()) {
-        const row = node('div', 'print-item' + (selected === item ? ' selected' : ''));
-        const title = btn(item.doc.name, () => {selected = item; draw();}, item.doc.name, 'print-choice');
-        title.append(node('small', '', item.title));
-        const move = shift => {
-          items.splice(i, 1); items.splice(i + shift, 0, item);
-          selected = item; draw();
-        };
-        const up = btn('↑', () => move(-1), 'Переместить вверх');
-        const down = btn('↓', () => move(1), 'Переместить вниз');
-        up.disabled = i === 0; down.disabled = i === items.length - 1;
-        row.append(title, up, down, btn('×', () => { items.splice(i, 1); draw(); }, 'Исключить из комплекта'));
-        list.append(row);
+      const parts = [];
+      function total(n, one, few, many) {
+        if (n) parts.push(n + ' ' + {one, few, many}[plural.select(n)]);
       }
-      if (selected) ui.preview(selected);
-      else {
-        list.append(node('p', 'print-hint', 'Комплект пуст'));
-        ui.cancel();
+      let pages = 0, sheets = 0, tables = 0;
+      for (const item of items) {
+        if (item.table) tables++;
+        else if (!isGrid(item.doc)) pages += countOf(item);
+        else if (item.doc.kind !== 'txt') sheets += countOf(item);
       }
-      ui.report('Позиций в комплекте ' + items.length);
-      print.disabled = !items.length;
-      more.disabled = !saved && !items.length;
+      if (saved) total(items.length, 'позиция', 'позиции', 'позиций');
+      else total(items.length, 'файл', 'файла', 'файлов');
+      total(pages, 'страница', 'страницы', 'страниц');
+      total(sheets, 'лист', 'листа', 'листов');
+      total(tables, 'таблица', 'таблицы', 'таблиц');
+      ui.report(parts.join(' · '));
     }
-    draw();
+
+    function select(item, refresh = false) {
+      if (selected === item && !refresh) return;
+      rows.get(selected)?.row.classList.remove('selected');
+      selected = item;
+      rows.get(item).row.classList.add('selected');
+      if (item.invalidRange) ui.cancel('Исправьте диапазон для просмотра.');
+      else ui.preview(item);
+    }
+
+    function order() {
+      if (saved) updateBasket();
+      if (!items.length) return ui.box.close();
+      hint.hidden = !items.some(editable);
+      items.forEach((item, i) => {
+        const {number, up, down} = rows.get(item);
+        number.textContent = i + 1;
+        up.disabled = i === 0;
+        down.disabled = i === items.length - 1;
+      });
+      summary();
+    }
+
+    function pageField(item, row, id) {
+      const sheets = isGrid(item.doc);
+      const label = sheets ? 'Листы' : 'Страницы';
+      const input = node('input', 'print-pages');
+      input.type = 'search';
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.placeholder = 'Все';
+      input.value = item.invalidRange?.text ?? formatPages(item.pages || []);
+      input.setAttribute('aria-label', label + ' · ' + item.doc.name);
+      const count = node('span', 'print-picked');
+      const error = node('p', 'print-error');
+      error.id = 'print-error-' + id;
+      input.setAttribute('aria-describedby', error.id);
+      const fieldRow = node('div', 'print-selection');
+      fieldRow.append(field(label, input), count);
+      row.append(fieldRow, error);
+      const updateField = () => {
+        error.hidden = !item.invalidRange;
+        error.textContent = item.invalidRange?.message || '';
+        if (item.invalidRange) input.setAttribute('aria-invalid', 'true');
+        else input.removeAttribute('aria-invalid');
+        count.textContent = (item.invalidRange ? '—' : countOf(item)) + ' из ' + item.doc.pages;
+      };
+      input.onfocus = () => select(item);
+      input.oninput = () => {
+        try {
+          // Incomplete or invalid edits never replace the last valid basket selection.
+          item.pages = input.value.trim() ? pagesFrom(input.value, item.doc.pages, sheets) : null;
+          delete item.invalidRange;
+        } catch (e) {
+          item.invalidRange = {text: input.value, message: e.message};
+        }
+        updateField();
+        if (item.invalidRange) error.scrollIntoView({block: 'nearest'});
+        summary();
+        select(item, true);
+      };
+      updateField();
+    }
+
+    items.forEach((item, id) => {
+      const row = node('div', 'print-item');
+      const head = node('div', 'print-item-head');
+      const number = node('span', 'print-number');
+      const title = btn(item.doc.name, () => select(item), item.doc.name, 'print-choice');
+      const move = shift => {
+        const i = items.indexOf(item);
+        const other = rows.get(items[i + shift]).row;
+        if (shift < 0) other.before(row);
+        else other.after(row);
+        items.splice(i, 1);
+        items.splice(i + shift, 0, item);
+        order();
+        select(item);
+        title.focus({preventScroll: true});
+        row.scrollIntoView({block: 'nearest'});
+      };
+      const up = btn('↑', () => move(-1), 'Переместить вверх', 'icon-btn');
+      const down = btn('↓', () => move(1), 'Переместить вниз', 'icon-btn');
+      const remove = btn('×', () => {
+        const i = items.indexOf(item);
+        items.splice(i, 1);
+        row.remove();
+        rows.delete(item);
+        order();
+        if (items.length && selected === item) select(items[i] || items[i-1]);
+      }, 'Исключить из комплекта', 'icon-btn print-remove');
+      head.append(number, title, up, down, remove);
+      row.append(head);
+      if (editable(item)) pageField(item, row, id);
+      else row.append(node('div', 'print-fixed', item.title));
+      rows.set(item, {row, number, up, down});
+      list.append(row);
+    });
+    order();
+    select(items[0]);
   }
   function batch(docs) {
     if (!docs.length) return;
