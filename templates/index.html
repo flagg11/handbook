@@ -9,8 +9,10 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='css/library11.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/files11.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/filter11.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/techsearch.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/viewer11.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/print.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/tableview.css') }}">
 </head>
 <body>
 <div class="shell">
@@ -21,9 +23,31 @@
     </div>
     <div class="searchwrap">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.2-3.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <input class="search" id="searchInput" type="search" placeholder="Поиск по названию и содержимому документов…" aria-label="Поиск документов" autocomplete="off">
+      <input class="search" id="searchInput" type="search" placeholder="Поиск по названию, тексту и параметрам…" aria-label="Поиск документов" autocomplete="off">
       <span class="kbd">Ctrl+K</span>
-      <div class="search-results" id="searchResults" hidden></div>
+      <button id="techOpen" type="button" aria-label="Параметры" title="Поиск по техническим параметрам" aria-controls="techEditor" aria-expanded="false">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h5m6 0h7M3 17h10m6 0h2"/><circle cx="11" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>
+        <span>Параметры</span>
+      </button>
+      <div class="search-results" id="searchResults" hidden>
+        <div id="techExamples" hidden>Примеры</div>
+        <div id="techTags" hidden></div>
+        <form id="techEditor" hidden>
+          <label>Параметр<select id="techKind"></select></label>
+          <label>Условие<select id="techOp">
+            <option value="=">Равно</option><option value=">=">Не менее</option>
+            <option value="&lt;=">Не более</option><option value=">">Больше</option>
+            <option value="&lt;">Меньше</option><option value="range">От и до</option>
+            <option value="±%">Допуск ± %</option><option value="±">Допуск ±</option>
+          </select></label>
+          <label><span id="techValueLabel">Значение</span><input id="techValue" inputmode="decimal" autocomplete="off" required></label>
+          <label hidden><span id="techSecondLabel">До</span><input id="techSecond" inputmode="decimal" autocomplete="off"></label>
+          <label>Единица<select id="techUnit"></select></label>
+          <button type="submit" class="btn btn-primary btn-sm">Добавить</button>
+          <div class="tech-error" role="alert" hidden></div>
+        </form>
+        <div id="searchBody"></div>
+      </div>
     </div>
     <div class="topbar-right">
       <button class="btn btn-ghost btn-sm" type="button" id="hbPrintSet" hidden title="Открыть комплект печати">
@@ -65,7 +89,7 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 4v11M12 4l-4.5 4.5M12 4l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
             Загрузить
           </button>
-          <input type="file" id="fileInput" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,.xlsx,.csv,.txt" multiple hidden>
+          <input type="file" id="fileInput" accept="{{ formats|join(',') }}" multiple hidden>
         </div>
       </div>
       <div class="toolbar-info" id="toolbarInfo">
@@ -93,8 +117,10 @@
 <script src="{{ url_for('static', filename='js/library11.js') }}"></script>
 <script src="{{ url_for('static', filename='js/files11.js') }}"></script>
 <script src="{{ url_for('static', filename='js/filter11.js') }}"></script>
+<script src="{{ url_for('static', filename='js/techsearch.js') }}"></script>
 <script src="{{ url_for('static', filename='js/viewer11.js') }}"></script>
 <script src="{{ url_for('static', filename='js/print.js') }}"></script>
+<script src="{{ url_for('static', filename='js/tableview.js') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

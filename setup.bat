@@ -101,6 +101,10 @@ goto tessdone
 echo      Tesseract found.
 :tessdone
 echo.
+echo Optional tools for additional formats:
+echo      LibreOffice Writer and Impress for DOC, ODT, RTF, PPT, PPTX and ODP.
+echo      DjVuLibre with ddjvu on PATH for DjVu. See docs\formats-1.2.md.
+echo.
 
 echo Setup finished.
 if "%NORUN%"=="1" goto done

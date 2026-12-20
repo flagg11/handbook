@@ -10,7 +10,6 @@ import sqlite3
 import threading
 import urllib.parse
 import uuid
-import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
@@ -26,6 +25,7 @@ except (settings.ConfigError, OSError) as exc:
 import jobs
 import intelligence as intel
 import sheets
+import document_formats as formats
 import classify
 import docparse
 import viewer_cache
@@ -36,15 +36,16 @@ import storage
 
 import library11
 import print_service
+import tableview
 import trash11
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 SAMPLES_DIR = os.path.join(BASE_DIR, "samples")
 PAGES_DIR = os.path.join(BASE_DIR, "data", "pages")
 FIGS_DIR = os.path.join(BASE_DIR, "data", "figs")
-CONV_DIR = os.path.join(BASE_DIR, "data", "conv")  # конвертированные word -> pdf
+CONV_DIR = os.path.join(BASE_DIR, "data", "conv")  # представления документов и сканов в PDF
 ALLOWED_EXTENSIONS = {e[1:] for e in sheets.FORMATS}
 _conv_lock = threading.Lock()
 
@@ -78,19 +79,10 @@ def _host_ok(host_header):
 
 def _valid_upload(path, ext):
     try:
-        with open(path, "rb") as fh:
-            head = fh.read(8)
-        if ext == ".pdf":
-            return head.startswith(b"%PDF")
-        if ext in (".csv",".txt"):
-            return bool(head) and (b"\x00" not in head or head.startswith((b"\xff\xfe",b"\xfe\xff")))
-        if ext in (".xlsx", ".docx") and head.startswith(b"PK"):
-            with zipfile.ZipFile(path) as z:
-                sheets.check_office(z, "xl/workbook.xml" if ext == ".xlsx" else "word/document.xml")
-            return True
-    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile):
+        formats.check_file(path, ext)
+        return True
+    except Exception:  # parsers use different exceptions for malformed input
         return False
-    return False
 
 
 def allowed_file(filename):
@@ -126,6 +118,7 @@ def doc_to_json(d, rel=None):
     sup_by = d.get("superseded_by") or None
     old_id = rel["replaces"].get(d["id"])
     local = _local_client()
+    ext = Path(d["path"]).suffix.lower()
     return {
         "valid_until": d.get("valid_until"), "review_until": d.get("review_until"), "edition": d.get("edition") or "",
         "term": index.term_state(d),
@@ -141,7 +134,8 @@ def doc_to_json(d, rel=None):
         "status": d["status"], "pages": d["pages"], "ocr_pages": d["ocr_pages"], "tables": d["tables"],
         "chunks": d["chunks"], "warnings": [w for w in (d["warnings"] or "").split("\n") if w] if local else [],
         "error": d["error"] if local or not d["error"] else "Ошибка обработки", "url": f"/files/{d['id']}",
-        "kind": Path(d["path"]).suffix.lower()[1:], "revision": (d.get("sha256") or "")[:16],
+        "kind": ext[1:], "grid": ext in formats.GRID, "book": ext in formats.BOOKS,
+        "revision": (d.get("sha256") or "")[:16],
         "auto": bool(d["auto"]), "confidence": d["confidence"], "reason": d["reason"],
         "needs_review": bool(d["needs_review"]), "want_sort": bool(d["want_sort"]),
     }
@@ -161,19 +155,26 @@ def _source_allowed(doc):
 def pdf_path(doc):
     if not _source_allowed(doc):
         raise ValueError("Источник недоступен")
-    # pdf, из которого читаем: сам файл или конвертация для word
     path = doc["path"]
-    if not path.lower().endswith(".docx"):
+    ext = Path(path).suffix.lower()
+    if ext == ".pdf" or ext in sheets.EXTS:
         return path
     dst = os.path.join(CONV_DIR, doc["id"] + ".pdf")
+    # A running office conversion must not block opening other cached documents.
+    if os.path.exists(dst) and os.stat(dst).st_mtime_ns == os.stat(path).st_mtime_ns:
+        return dst
     with _conv_lock:
-        if not os.path.exists(dst) or os.path.getmtime(dst) < os.path.getmtime(path):
+        mtime = os.stat(path).st_mtime_ns
+        if not os.path.exists(dst) or os.stat(dst).st_mtime_ns != mtime:
             os.makedirs(CONV_DIR, exist_ok=True)
-            with zipfile.ZipFile(path) as z:
-                sheets.check_office(z, "word/document.xml")
             tmp = dst + "." + uuid.uuid4().hex + ".pdf"
             try:
-                docxconv.docx_to_pdf(path, tmp)
+                if ext == ".docx":
+                    formats.check_file(path, ext)
+                    docxconv.docx_to_pdf(path, tmp)
+                else:
+                    formats.convert(path, tmp)
+                os.utime(tmp, ns=(mtime, mtime))
                 os.replace(tmp, dst)
             finally:
                 Path(tmp).unlink(missing_ok=True)
@@ -418,7 +419,7 @@ def _ensure_boot():
 # страница
 @app.route("/")
 def home():
-    return render_template("index.html", app_name=storage.load()["app_name"])
+    return render_template("index.html", app_name=storage.load()["app_name"], formats=formats.FORMATS)
 
 
 # папки
@@ -489,9 +490,10 @@ def upload_file():
     if not file or file.filename == "":
         return _error("Файл не выбран")
     if not allowed_file(file.filename):
-        if file.filename.lower().endswith(".doc"):
-            return _error("Старый формат .doc не поддерживается: пересохраните файл как .docx")
-        return _error("Поддерживаются PDF, DOCX, XLSX, CSV и TXT")
+        return _error("Поддерживаемые форматы: " + ", ".join(k[1:].upper() for k in formats.FORMATS))
+    missing = formats.converter_problem(Path(file.filename).suffix.lower())
+    if missing:
+        return _error(missing)
     if auto:
         folder = index.INBOX
     elif not folder or not index.get_folder(folder):
@@ -605,7 +607,7 @@ def doc_reparse(doc_id):
         return _error("Файл не найден", 404)
     data = request.get_json(silent=True) or {}
     span = data.get("span")
-    if span is not None and not (doc["path"].lower().endswith((".pdf",".docx"))
+    if span is not None and not (doc["path"].lower().endswith(formats.PAGED)
             and isinstance(span,list) and len(span)==2 and all(type(n) is int for n in span)
             and 1 <= span[0] <= span[1] <= doc["pages"]):
         return _error("Неверный диапазон OCR")
@@ -886,6 +888,12 @@ def doc_page_image(doc_id, page_no):
     return resp.make_conditional(request)
 
 
+@app.get("/api/tech/units")
+def technical_units():
+    import units
+    return jsonify(quantities=units.options())
+
+
 @app.route("/api/search")
 def search():
     q = request.args.get("q", "")
@@ -978,8 +986,6 @@ def status():
         "queue": progress, "disk_low": low,
         "scanning": storage.state["scanning"],
         "storage_error": storage.state["error"] if _local_client() else "",
-        "legacy_doc": len(storage.state["legacy"]),
-        "legacy_examples": storage.state["legacy"][:5] if _local_client() else [],
         "usage": storage.usage() if _local_client() else {},
         "root": cfg["root"] if _local_client() and storage.active() else "",
     })
@@ -1109,11 +1115,11 @@ def serve_file(doc_id):
     doc = index.get_document(doc_id)
     if doc is None or not _source_allowed(doc) or not os.path.exists(doc["path"]):
         abort(404)
-    if doc["path"].lower().endswith(sheets.EXTS):
-        return send_file(doc["path"],as_attachment=True,download_name=doc["name"],mimetype="application/octet-stream")
     if doc["path"].lower().endswith(".docx"):
         return send_file(doc["path"], mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                          download_name=doc["name"], as_attachment=True)
+    if not doc["path"].lower().endswith(".pdf"):
+        return send_file(doc["path"], as_attachment=True, download_name=doc["name"], mimetype="application/octet-stream")
     return send_file(doc["path"], mimetype="application/pdf", download_name=doc["name"], as_attachment=False)
 
 
@@ -1149,7 +1155,7 @@ def cells(doc_id):
     return jsonify(result)
 
 
-for extension in (library11, print_service, trash11):
+for extension in (library11, print_service, tableview, trash11):
     extension.register(sys.modules[__name__])
 
 

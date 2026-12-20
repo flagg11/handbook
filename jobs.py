@@ -4,6 +4,7 @@ import threading
 import time
 
 import searchindex as db
+import techindex
 
 stopping = threading.Event()
 _gate = threading.Lock()
@@ -152,6 +153,7 @@ def publish(doc, result, digest, span=None, reset=False):
                 c.execute("UPDATE chunks_fts SET body=? WHERE rowid=?", (db._index_text(e['text']),cid))
         from intelligence import extract
         extract(c,key)
+        techindex.reindex(c, key)
         warnings = result.warnings + (current['warnings'].splitlines() if span else [])
         if conflicts:
             warnings.append(f"Проверьте несопоставленные исправления ({conflicts})")

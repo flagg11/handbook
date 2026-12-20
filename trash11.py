@@ -13,6 +13,8 @@ from pathlib import Path
 
 from flask import jsonify
 
+import techindex
+
 # All table names below are constants. Copy using SQLite, without serialising
 # the contents of a large directory into the Python process.
 _DOC_TABLES = ("pages", "chunks", "hb_edits", "hb_sheets", "hb_jobs", "hb_links")
@@ -203,6 +205,8 @@ def _restore(hb, c, key, kind, obj):
                  SELECT cid,body,title FROM hb_trash_fts WHERE batch=?""", (key,))
     c.execute("""INSERT OR IGNORE INTO meta SELECT 'refs:'||id,'1'
                  FROM hb_trash_docs WHERE batch=?""", (key,))
+    for doc in c.execute("SELECT id FROM hb_trash_docs WHERE batch=?", (key,)):
+        techindex.reindex(c, doc[0])
     for table in (*_TABLES, "fts"):
         c.execute(f"DELETE FROM hb_trash_{table} WHERE batch=?", (key,))
     c.execute("DELETE FROM hb_trash WHERE id=?", (key,))

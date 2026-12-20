@@ -110,10 +110,12 @@ test('two entries from the same PDF keep different selections in the basket', as
   await checkJob([['a', 5], ['a', 1], ['a', 2]]);
 });
 
-test('mixed PDF and XLSX batch prints only the selected pages and sheets', async t => {
-  const {fields, print, checkJob} = await openBatch(t, 'xlsx');
-  await fields.first().fill('5');
-  await fields.last().fill('1, 3');
-  await print.click();
-  await checkJob([['a', 5], 'Лист 1', 'Лист 3']);
-});
+for (const kind of ['xlsx', 'xls', 'ods']) {
+  test(`mixed PDF and ${kind.toUpperCase()} batch prints only the selected pages and sheets`, async t => {
+    const {fields, print, checkJob} = await openBatch(t, kind);
+    await fields.first().fill('5');
+    await fields.last().fill('1, 3');
+    await print.click();
+    await checkJob([['a', 5], 'Лист 1', 'Лист 3']);
+  });
+}

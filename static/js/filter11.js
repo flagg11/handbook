@@ -2,7 +2,7 @@
 function createFilter11({$, el, state, ROOT, store, render, navigate, descendantsOf, meta, api,
                          focusSearch, hideResults, viewing, setActive}) {
   const fields = {
-    format: ['Формат', {pdf:'PDF',docx:'Word',xlsx:'Excel',csv:'CSV',txt:'TXT'}],
+    format: ['Формат', Object.fromEntries(state.formats.map(k=>[k,k.toUpperCase()]))],
     source: ['Содержимое', {table:'С таблицами',ocr:'Есть страницы с OCR',mixed:'Смешанные',text:'Без OCR'}],
     status: ['Обработка', {indexed:'Готово',queued:'В очереди',processing:'В обработке',error:'Ошибка'}],
     edition: ['Редакция', {current:'Актуальная',old:'Заменённая'}],
@@ -16,7 +16,7 @@ function createFilter11({$, el, state, ROOT, store, render, navigate, descendant
   const browserKeys = ['edited','duplicates','notes','pinned','color'];
   const input = $('#searchInput'), trigger = el('button', {class:'filter-trigger',type:'button',id:'filterBtn',
     title:'Фильтры поиска и списка файлов','aria-haspopup':'dialog','aria-label':'Фильтры поиска и списка файлов'},
-    '<svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"><path d="M3 7h5m6 0h7M3 17h10m6 0h2"/><circle cx="11" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>');
+    '<svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7Z"/></svg>');
   const count = el('span');
   const oldMark = el('span',{class:'filter-old','aria-hidden':'true'},
     '<svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/></svg>');
@@ -172,7 +172,7 @@ function createFilter11({$, el, state, ROOT, store, render, navigate, descendant
     const f=filters;
     if(f.format&&d.kind!==f.format || f.status&&d.status!==f.status || f.term&&d.term?.valid_state!==f.term)return false;
     if(f.edition && !!d.superseded_by !== (f.edition==='old'))return false;
-    if(f.source==='table' && !(d.tables||['xlsx','csv'].includes(d.kind)))return false;
+    if(f.source==='table' && !(d.tables||d.book||d.kind==='csv'))return false;
     if(f.source==='ocr' && !d.ocr_pages || f.source==='text' && d.ocr_pages)return false;
     if(f.source==='mixed' && !(d.ocr_pages>0 && d.ocr_pages<d.pages))return false;
     if(f.since||f.until){
@@ -214,22 +214,34 @@ function createFilter11({$, el, state, ROOT, store, render, navigate, descendant
     if (!browserKeys.some(k=>filters[k]))return api('GET',url,undefined,signal);
     const ids=[],excluded=[];
     for (const d of state.docs) (personal(d)?ids:excluded).push(d.id);
-    if(!ids.length)return {results:[],folders:[]};
+    if(!ids.length){
+      if(!/\d/.test(input.value))return {results:[],folders:[]};
+      // An empty allowlist still lets the server interpret the query and its units.
+      const data=await api('GET',url+'&onlyIds=',undefined,signal);
+      data.folders=[];
+      return data;
+    }
     if(excluded.length<ids.length && excluded.length<=200) {
       const data=await api('GET',url+'&excludeIds='+encodeURIComponent(excluded.join(',')),undefined,signal);
       data.folders=[];
       return data;
     }
     // Bound GET length even for a large tagged library. Do not send note contents.
-    const rows=[];
+    const rows=[], totals={full_total:0,partial_total:0,mention_total:0};
+    let total=0;
     let data;
     for(let i=0;i<ids.length;i+=200){
       const query=url+'&onlyIds='+encodeURIComponent(ids.slice(i,i+200).join(','));
       data=await api('GET',query,undefined,signal);
+      if(data.tech){
+        for(const key in totals)totals[key]+=data.tech[key];
+        total+=data.total;
+      }
       rows.push(...data.results);
     }
-    data.results=rows.sort((a,b)=>b.score-a.score).slice(0,20);
-    data.total=data.results.length;
+    if(data.tech)Object.assign(data.tech,totals);
+    data.results=rows.sort((a,b)=>b.score-a.score).slice(0,data.tech?40:20);
+    data.total=data.tech?total:data.results.length;
     return data;
   }
   function remember(index) {

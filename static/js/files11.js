@@ -473,7 +473,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
       const abort=thumb.loading=new AbortController(), doc=thumb.doc;
       const url='/api/docs/'+encodeURIComponent(doc.id);
       try {
-        if(['xlsx','txt','csv'].includes(doc.kind)) {
+        if(doc.grid) {
           const first=await api('GET',url+'/grid?sheet=1&row=1&col=1',undefined,abort.signal);
           const grid=el('div',{class:'f11-sheet'+(doc.kind==='txt'?' f11-lines':'')});
           const values=new Map(first.cells.map(([row,col,value,formula])=>[row+':'+col,value||formula]));

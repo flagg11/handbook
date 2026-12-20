@@ -996,19 +996,22 @@ def parse_pdf(path, ocr=True, *, word=False):
 
 
 # картинки страниц
-def render_page_png(path, page_no, width=1100, skew=0.0, ocr_page=False):
+def render_page_png(path, page_no, width=1100, skew=0.0, ocr_page=False, preserve_color=False):
     import io
     doc = pymupdf.open(path)
     try:
         page = doc[page_no - 1]
         zoom = min(width / page.rect.width, 4096 / page.rect.height)
-        if ocr_page:
+        if ocr_page and not preserve_color:
             pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), colorspace=pymupdf.csGRAY)
             gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width).copy()
             img = Image.fromarray(rotate_image(gray, skew))
         else:
             pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), colorspace=pymupdf.csRGB)
             img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            if ocr_page and abs(skew) >= 0.02:
+                # Align with OCR geometry without dropping the scan's colour.
+                img = img.rotate(skew, resample=Image.Resampling.BICUBIC, fillcolor="white")
         buf = io.BytesIO()
         img.save(buf, "PNG", optimize=False)
         return buf.getvalue(), img.width, img.height

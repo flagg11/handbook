@@ -15,7 +15,8 @@ function createPrintDesk({api, toast, state, current, pageNumber}) {
     b.onclick = action;
     return b;
   };
-  const isGrid = doc => ['xlsx', 'csv', 'txt'].includes(doc.kind);
+  const isBook = doc => doc.book ?? ['xlsx', 'xls', 'ods'].includes(doc.kind);
+  const isGrid = doc => doc.grid ?? (isBook(doc) || ['csv', 'txt'].includes(doc.kind));
   const base = doc => '/api/docs/' + encodeURIComponent(doc.id);
   const get = (url, signal) => api('GET', url, undefined, signal);
   const data = (doc, params, signal) => get(base(doc) + '/print-data?' +
@@ -391,7 +392,7 @@ function createPrintDesk({api, toast, state, current, pageNumber}) {
           hint.textContent = m === 'table' ? 'Печать распознанной таблицы с исправлениями. Сверьте её с оригиналом.' :
             doc.kind === 'txt' ? 'Печать текста из индекса.' :
             grid ? 'Печатаются значения ячеек без оформления. Пустые строки и столбцы пропускаются, широкие листы делятся на части.' :
-            (doc.kind === 'docx' ? 'Печать страниц в представлении Handbook.' : 'Печать оригинальных страниц без подсветки и правок OCR.');
+            (doc.kind === 'pdf' ? 'Печать оригинальных страниц без подсветки и правок OCR.' : 'Печать страниц в представлении Handbook.');
           ui.report(m === 'table' ? 'Одна таблица' : (grid ? 'Листов ' : 'Страниц ') + countOf(item));
           append.disabled = print.disabled = false;
           ui.preview(item);
@@ -415,7 +416,7 @@ function createPrintDesk({api, toast, state, current, pageNumber}) {
     const list = node('div', 'print-items');
     const print = btn('Печать…', () => ui.print(items), null, 'btn btn-primary');
     const more = saved ? btn('Добавить ещё', () => ui.box.close()) : btn('В комплект', () => add(items));
-    const editable = item => !item.table && !item.area && (!isGrid(item.doc) || item.doc.kind === 'xlsx');
+    const editable = item => !item.table && !item.area && (!isGrid(item.doc) || isBook(item.doc));
     const hint = node('p', 'print-hint', 'Введите номера через запятую, например 1–3, 5. Оставьте поле пустым, чтобы напечатать всё.');
     aside.append(node('h3', '', 'Порядок печати'), hint, list);
     if (saved) aside.append(node('p', 'print-hint', 'Комплект хранится до перезагрузки вкладки.'));

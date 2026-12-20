@@ -1,0 +1,79 @@
+/* Keep the existing text filter, keyboard hint and dropdown anchored to the search field. */
+.topbar .searchwrap {
+  --tech-width:128px; display:grid; grid-template-columns:minmax(0,1fr) var(--tech-width);
+  gap:8px; max-width:714px; min-width:0;
+}
+.searchwrap .search {min-width:0}
+.searchwrap .filter-trigger,.searchwrap .kbd {translate:calc(-1 * var(--tech-width) - 8px) 0}
+#techOpen {
+  display:flex; align-items:center; justify-content:center; gap:7px; height:40px;
+  border:1px solid var(--border); border-radius:10px; background:var(--surface);
+  color:var(--accent); font-size:13px; font-weight:600;
+}
+#techOpen:hover,#techOpen.tech-on,#techOpen[aria-expanded=true] {border-color:var(--accent); background:var(--accent-soft)}
+#searchResults {container-type:inline-size}
+#techExamples {display:flex; align-items:center; flex-wrap:wrap; gap:3px 14px; padding:6px 10px 8px; color:var(--fg-muted); font-size:12px}
+#techExamples .sr-fix-btn {font-size:12px; margin:0; min-height:21px}
+#techTags,.tech-summary,.tech-values {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:7px 10px 12px;
+}
+#techTags {border-bottom:1px solid var(--border); margin-bottom:5px}
+#techTags .sr-fix-btn {margin-left:auto; min-height:26px; font-size:12.5px}
+.tech-tag,.tech-group {
+  display:inline-flex; align-items:center; gap:7px; padding:6px 9px; border:none;
+  background:var(--accent-soft); color:var(--accent); border-radius:7px;
+  font-size:12.5px; font-weight:600; overflow-wrap:anywhere; text-align:left;
+}
+.tech-tag:hover {box-shadow:inset 0 0 0 1px var(--accent)}
+.tech-tag span {font-size:16px; line-height:1}
+.tech-group {color:var(--fg-muted); background:transparent; font-weight:500}
+.tech-group[aria-pressed=true] {color:var(--fg); background:var(--surface-2); font-weight:600}
+.tech-group:hover {color:var(--accent); background:var(--accent-soft)}
+.tech-summary {padding:4px 3px}
+.tech-summary:has(strong) {justify-content:space-between; padding:10px; font-size:13px}
+.tech-summary strong {font-weight:600}
+.tech-note,.tech-message {color:var(--fg-muted); font-size:12.5px}
+.tech-message {padding:6px 10px}
+#searchBody .sr-empty .sr-fix-btn {display:block; margin-top:6px; font-size:13px}
+#techEditor {
+  display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,.8fr) minmax(0,.75fr) auto;
+  align-items:end; gap:8px; padding:9px 10px 14px; margin-bottom:7px; border-bottom:1px solid var(--border);
+}
+#techEditor.tech-two {grid-template-columns:1.55fr 1.15fr .85fr .85fr .8fr auto}
+#techEditor label {display:grid; min-width:0; gap:5px; color:var(--fg-muted); font-size:12px}
+#techEditor input,#techEditor select {
+  width:100%; min-width:0; color:var(--fg); background:var(--surface);
+  border:1px solid var(--border); padding:0 6px; height:36px; border-radius:7px; font-size:13px;
+}
+#techEditor .btn {height:36px; justify-content:center}
+.tech-error {color:var(--bad-fg); font-size:13px; grid-column:1/-1}
+.tech-hit .sr-top {gap:5px 12px}
+.tech-hit .sr-meta {gap:3px 7px; font-size:12px}
+.tech-match {font-size:12px; font-weight:500; color:var(--ok-fg)}
+.tech-match.tech-warn {color:var(--warn-fg)}
+.tech-values {padding:6px 0 3px; gap:4px 15px; font-size:13px}
+.tech-values mark {padding:1px 3px; border-radius:3px; font-weight:500}
+.sr-item.tech-ref {display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; padding:6px 12px; font-size:13px}
+.tech-ref span:last-child {color:var(--accent); margin-left:auto; font-size:12px}
+.tbl tr.tech-row,.gridView tr.tech-row td {background:var(--accent-soft)}
+.sheet .tbl .tech-cell,.gridView .tech-row td.tech-cell {
+  background:var(--mark); color:var(--fg); box-shadow:inset 0 0 0 1px #976b1680;
+}
+@container (max-width:665px) {
+  #techEditor.tech-two {grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)}
+}
+@container (max-width:575px) {
+  #techEditor,#techEditor.tech-two {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  #techEditor:not(.tech-two) .btn {grid-column:span 2}
+}
+@media(max-width:980px) {
+  .topbar .searchwrap {--tech-width:40px}
+  #techOpen span {display:none}
+}
+@media(max-width:540px) {
+  .topbar .searchwrap {--tech-width:36px; gap:5px}
+  .searchwrap .filter-trigger {translate:calc(-1 * var(--tech-width) - 5px) 0}
+  #searchResults {width:calc(100vw - 24px); right:auto}
+  #techEditor input,#techEditor select {font-size:16px}
+  #techTags .sr-fix-btn {margin-left:0}
+}

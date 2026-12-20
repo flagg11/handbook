@@ -7,6 +7,7 @@ const ROOT = 'root';
 const state = {
   folders: [], docs: [], cur: ROOT, expanded: new Set(), auto: true,
   prevDocs: new Map(), pollTimer: null,
+  formats: document.querySelector('#fileInput').accept.split(',').map(ext => ext.slice(1)),
 };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -377,7 +378,7 @@ function renderMain() {
 
   const rows = $('#fileRows'); rows.innerHTML = '';
   if (!subs.length && !docs.length) {
-    rows.appendChild(el('div', { class: 'empty' }, filter11.hasFilters() ? '<b>Нет файлов по заданным условиям</b>Измените фильтры поиска.' : att ? '<b>Нет файлов со сроками, требующими внимания</b>' : state.cur === ROOT ? '<b>Здесь пока пусто</b>Перетащите PDF в окно или нажмите «Загрузить».' :
+    rows.appendChild(el('div', { class: 'empty' }, filter11.hasFilters() ? '<b>Нет файлов по заданным условиям</b>Измените фильтры поиска.' : att ? '<b>Нет файлов со сроками, требующими внимания</b>' : state.cur === ROOT ? '<b>Здесь пока пусто</b>Перетащите документы в окно или нажмите «Загрузить».' :
       '<b>Папка пуста</b>Перетащите сюда файлы или нажмите «Загрузить».'));
     return;
   }
@@ -429,8 +430,7 @@ const needsAttention = (d) => !d.superseded_by && !!d.term && (['expired', 'soon
 function docRow(d) {
   const r = el('div', { class: 'file-row' + (d.superseded_by ? ' is-old' : ''), 'data-doc': d.id, draggable: String(!state.cfg.read_only) });
   const chips = [];
-  if (['xlsx','csv','txt'].includes(d.kind)) chips.push('<span class="chip chip-ok">'+esc(d.kind.toUpperCase())+'</span>');
-  if (d.kind === 'docx') chips.push('<span class="chip" title="Документ Word: читается через преобразование в страницы">Word</span>');
+  if (d.kind !== 'pdf') chips.push('<span class="chip'+(d.grid?' chip-ok':'')+'">'+esc(d.kind.toUpperCase())+'</span>');
   if (d.ocr_pages) chips.push(`<span class="chip chip-ocr" title="Страниц, распознанных через OCR: ${d.ocr_pages}">OCR</span>`);
   if (d.tables) chips.push(`<span class="chip" title="Таблиц, разобранных на ячейки">таблиц: ${d.tables}</span>`);
   if (d.auto && d.folder !== INBOX && !d.needs_review) chips.push(`<span class="chip chip-ok" title="${esc(d.reason)}">автосортировка · ${Math.round(d.confidence * 100)}%</span>`);
@@ -442,11 +442,11 @@ function docRow(d) {
   if (d.editions > 1) chips.push(`<button class="chip" type="button" data-eds title="Показать все редакции этого документа">редакций: ${d.editions}</button>`);
   if (d.dup_of) chips.push(`<button class="chip chip-warn" type="button" data-dup title="Содержимое файла полностью совпадает с другим файлом">дубль: ${esc(d.dup_of.name)}</button>`);
   let status = `${d.pages || '—'} стр.`;
-  if(d.kind==='xlsx')status='Листов: '+d.pages;
+  if(d.book)status='Листов: '+d.pages;
   if(['txt','csv'].includes(d.kind))status='Строк: '+d.chunks;
   if (d.status === 'processing' || d.status === 'queued') status = '<span class="spinner"></span> Обработка…';
   else if (d.status === 'error') status = `<span class="chip chip-bad" title="${esc(d.error)}">ошибка</span>`;
-  r.innerHTML = `<div class="col-name"><span class="fr-icon ${d.kind === 'docx' ? 'docx' : 'pdf'}">${ICON.pdf}</span>
+  r.innerHTML = `<div class="col-name"><span class="fr-icon ${d.kind === 'pdf' ? 'pdf' : 'docx'}">${ICON.pdf}</span>
     <div class="fr-text"><div class="fr-name" title="${esc(d.name)}">${esc(d.name)}</div><div class="fr-sub">${chips.join('')}</div></div></div>
     <div class="col-type">${status}</div><div class="col-size">${esc(d.size)}</div><div class="col-date">${esc(d.date)}</div><div class="col-actions"></div>`;
   const act = $('.col-actions', r);
@@ -543,7 +543,7 @@ async function moveDoc(id, folder) {
   catch (e) { toast(e.message, true); }
 }
 async function renameDoc(d) {
-  const base = d.name.replace(/\.(pdf|docx|xlsx|csv|txt)$/i, '');
+  const base = d.name.replace(/\.[^.]+$/, '');
   let done = false;
   const name = await askText('Переименовать файл', base, '', async (n) => { if (n !== base) { await api('PATCH', `/api/docs/${d.id}`, { name: n }); done = true; } });
   if (!name || !done) return;
@@ -604,13 +604,16 @@ async function openTerms(d, onSaved) {
   if (ok) { await refresh({ quiet: true }); toast('Сохранено'); if (onSaved) onSaved(); }
 }
 
+const supportedFile = f => f.name.includes('.') && state.formats.includes(f.name.split('.').pop().toLowerCase());
+const formatHint = () => 'Поддерживаемые форматы: ' + state.formats.join(', ').toUpperCase();
+
 // загрузка новой редакции: файл ложится в ту же папку, прежний помечается заменённым (сам не удаляется и не меняется)
 function newEdition(d) {
-  const inp = el('input', { type: 'file', accept: '.pdf,.docx,.xlsx,.csv,.txt' });
+  const inp = el('input', { type: 'file', accept: $('#fileInput').accept });
   inp.onchange = async () => {
     const f = inp.files[0];
     if (!f) return;
-    if (!/\.(pdf|docx|xlsx|csv|txt)$/i.test(f.name)) { toast('Поддерживаются PDF, DOCX, XLSX, CSV и TXT', true); return; }
+    if (!supportedFile(f)) { toast(formatHint(), true); return; }
     const nd = await uploadOne(f, d.folder, false);
     if (!nd) return;
     try { await api('POST', `/api/docs/${d.id}/supersede`, { by: nd.id }); } catch (e) { toast(e.message, true); }
@@ -701,13 +704,13 @@ async function uploadOne(f, target, auto) {
 }
 
 async function uploadFiles(files, { folder = null } = {}) {
-  const pdfs = files.filter((f) => /\.(pdf|docx|xlsx|csv|txt)$/i.test(f.name));
-  if (!pdfs.length) { toast('Поддерживаются PDF, DOCX, XLSX, CSV и TXT', true); return; }
-  if (pdfs.length < files.length) toast(`Пропущено неподдерживаемых файлов: ${files.length - pdfs.length}`, true);
+  const accepted = files.filter(supportedFile);
+  if (!accepted.length) { toast(formatHint(), true); return; }
+  if (accepted.length < files.length) toast(`Пропущено неподдерживаемых файлов: ${files.length - accepted.length}`, true);
   const auto = folder === null && state.auto;
   const target = folder || (state.cur === ROOT ? INBOX : state.cur);
   let ok = 0;
-  for (const f of pdfs) { if (await uploadOne(f, target, auto)) ok++; }
+  for (const f of accepted) { if (await uploadOne(f, target, auto)) ok++; }
   if (ok) {
     await refresh({ quiet: true });
     toast(auto ? `Загружено: ${ok}. После распознавания файлы будут разложены по содержанию` :
@@ -723,6 +726,7 @@ let searchRaw = null;   // запрос, который просили иска�
 const filter11 = createFilter11({$, el, state, ROOT, store, render, navigate, descendantsOf, api,
   meta:(d,scope)=>library11.meta(d,scope), hideResults, focusSearch,
   viewing:()=>!!(V || opening), setActive:setActiveResult});
+const techSearch = createTechSearch({$, el, api, focusSearch, plural});
 
 function focusSearch() {
   if (document.activeElement === searchInput()) runSearch();
@@ -756,6 +760,7 @@ function hideResults() {
   clearTimeout(searchTimer);
   ++searchSeq;
   searchAbort?.abort();
+  techSearch.closeEditor();
   $('#searchResults').hidden = true; searchActive = -1;
 }
 
@@ -773,12 +778,15 @@ function histAdd(q) {
 }
 function histRemove(q) { histSet(histGet().filter((x) => x !== q)); }
 function showHistory() {
-  const box = $('#searchResults');
+  const box = $('#searchBody');
+  techSearch.reset();
+  $('#searchResults').hidden = false;
+  $('#searchResults').scrollTop = 0;
   const list = histGet();
   ++searchSeq;
   box.innerHTML = ''; searchItems = []; searchActive = -1;
   box.appendChild(searchOpts());
-  if (!list.length) { box.hidden=false; return; }
+  if (!list.length) return;
   box.appendChild(el('div', { class: 'sr-head', text: 'Недавние запросы' }));
   for (const q of list) {
     const row = el('div', { class: 'sr-item sr-hist', role: 'button', tabindex: '-1' },
@@ -792,35 +800,42 @@ function showHistory() {
   const clr = el('button', { class: 'sr-clear', type: 'button', text: 'Очистить историю' });
   clr.onclick = () => { histSet([]); hideResults(); };
   box.appendChild(clr);
-  box.hidden = false;
-  box.scrollTop = 0;
 }
 
 async function runSearch() {
   clearTimeout(searchTimer);
   const q = searchInput().value.trim();
-  const box = $('#searchResults');
+  const outer = $('#searchResults'), box = $('#searchBody');
   if (!q) { showHistory(); return; }
   const seq = ++searchSeq;
   searchAbort?.abort();
   searchActive = -1;
   if (q.length > 500) {
     box.textContent='Сократите запрос до 500 символов.';
-    box.hidden=false;
+    outer.hidden=false;
     searchItems=[];
     return;
   }
   searchAbort = new AbortController();
   let data;
-  let url = '/api/search?q=' + encodeURIComponent(q);
+  let url = '/api/search?q=' + encodeURIComponent(q) + techSearch.params(q);
   if (filter11.includeOld()) url += '&old=1';
   if (!store.get('expand',true)) url+='&expand=0';
   if (searchRaw === q) url += '&fix=0';
-  try { data = await filter11.results(url,searchAbort.signal); } catch (e) { if(seq===searchSeq){box.textContent=e.message;box.hidden=false;searchItems=[];}return; }
+  try { data = await filter11.results(url,searchAbort.signal); }
+  catch (e) {
+    if (seq === searchSeq) {
+      techSearch.failure(box, e.message);
+      outer.hidden = false; searchItems = [];
+    }
+    return;
+  }
   if (seq !== searchSeq) return;
   const qs = data.corrected ? data.corrected.query : (data.effective ?? q);   // что реально искали: по нему подсвечиваем и открываем документ
   box.innerHTML = ''; searchItems = []; searchActive = -1;
-  box.appendChild(searchOpts());
+  techSearch.renderTags(data);
+  if (data.tech) techSearch.header(box, data);
+  else box.appendChild(searchOpts());
   if(data.expanded)box.append(el('div',{class:'sr-head',text:'Также ищем «'+data.expanded+'»'}));
   if (data.corrected) {
     const fx = el('div', { class: 'sr-fix' });
@@ -841,7 +856,7 @@ async function runSearch() {
   if (data.results.length) {
     const files = new Set(data.results.map(r=>r.doc_id)).size;
     const hits = data.results.length;
-    box.appendChild(el('div', { class: 'sr-head',
+    if (!data.tech) box.appendChild(el('div', { class: 'sr-head',
       text: hits+' '+plural(hits,'фрагмент','фрагмента','фрагментов')+' · '+files+' '+plural(files,'документ','документа','документов') }));
     // Keep ranking and keyboard order intact. Only consecutive results share a heading.
     let group, previous;
@@ -865,12 +880,15 @@ async function runSearch() {
         `${heading}<div class="sr-meta"><span class="sr-page">${pageTxt}</span>${sec}${r.title?'<span>'+esc(r.title)+'</span>':''}${badges.join('')}</div>
          ${r.snippet ? `<div class="sr-snip">${r.snippet}</div>` : ''}`);
       if(!first) b.title=r.doc_name+' · '+pageTxt;
-      b.onclick = () => {
+      const refs = data.tech ? techSearch.hit(b, r, badges) : [];
+      const openResult = (item, match) => {
         histAdd(q);
-        filter11.remember(searchItems.indexOf(b));
+        filter11.remember(searchItems.indexOf(item));
         hideResults();
-        openViewer(r.doc_id, { q: qs, chunk: r.chunk_id, page:r.page, row:r.row,col:r.col });
+        openViewer(r.doc_id, data.tech ? techSearch.location(r, match)
+          : { q: qs, chunk:r.chunk_id, page:r.page, row:r.row, col:r.col });
       };
+      b.onclick = () => openResult(b, refs.length ? r.matches[0] : null);
       const row=el('div',{class:'sr-action'});
       const print=el('button',{type:'button',class:'icon-btn sr-print',title:'Печать · '+pageTxt,'aria-label':'Печать · '+r.doc_name+' · '+pageTxt},
         '<svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round"><path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1.5"/></svg>');
@@ -880,11 +898,18 @@ async function runSearch() {
         printDesk.open(doc, {page:r.page, sheet:r.address?r.page:undefined, query:qs});
       };
       row.append(b,print);group.append(row);searchItems.push(b);
+      refs.forEach((item,i) => {
+        item.onclick = () => openResult(item, r.matches[i]);
+        group.append(item); searchItems.push(item);
+      });
     }
   }
-  if (!searchItems.length) box.appendChild(el('div', { class: 'sr-empty' }, `По запросу «${esc(q)}» ничего не найдено. Файлы, которые ещё обрабатываются, появятся в поиске после распознавания.`));
-  box.hidden = false;
-  box.scrollTop = 0;
+  if (!searchItems.length) {
+    if (data.tech) techSearch.empty(box);
+    else box.appendChild(el('div', { class: 'sr-empty' }, `По запросу «${esc(q)}» ничего не найдено. Файлы, которые ещё обрабатываются, появятся в поиске после распознавания.`));
+  }
+  outer.hidden = false;
+  outer.scrollTop = 0;
 }
 
 function setActiveResult(i) {
@@ -892,7 +917,7 @@ function setActiveResult(i) {
   searchActive = i;
   if (searchItems[i]) {
     const box=$('#searchResults');
-    box.style.scrollPaddingTop=(box.querySelector('.sr-opts').offsetHeight+6)+'px';
+    box.style.scrollPaddingTop=((box.querySelector('.sr-opts')?.offsetHeight || 0)+6)+'px';
     searchItems[i].scrollIntoView({ block: 'nearest' });
   }
 }
@@ -901,9 +926,9 @@ function wireSearch() {
   const inp = searchInput();
   inp.addEventListener('input', () => {
     searchRaw = null; hideResults();
-    const box=$('#searchResults');
-    box.replaceChildren(searchOpts());
-    box.hidden=false;
+    techSearch.reset();
+    $('#searchBody').replaceChildren(searchOpts());
+    $('#searchResults').hidden=false;
     searchItems=[];
     searchTimer = setTimeout(runSearch, 220);
   });
@@ -950,10 +975,13 @@ async function openViewer(docId, options) {
   if(p.rev && p.rev!==data.doc.revision){toast('Оригинал изменился. Проверьте позицию',true);chunk=null;}
   if(chunk && data.chunk)chunk=data.chunk;
   if(chunk && !data.found){chunk=null;toast('Фрагмент изменился. Открыта сохранённая страница',true);}
-  data.target=Math.max(1,Math.min(data.doc.pages||1,chunk?data.target:p.page||data.target));
+  // A continuation of a PDF table may start on a different page than its chunk.
+  const sourcePage = (p.matches || p.table_row) && p.page ? p.page : chunk ? data.target : p.page || data.target;
+  data.target=Math.max(1,Math.min(data.doc.pages||1,sourcePage));
   const session = V = {
     abort:controller,doc: data.doc, chunks: [], sizes: data.sizes, q, hits: [], hitsByPage: new Map(), idx: 0,
     active: chunk, editing: null, findSeq: 0, startChunk: chunk, mode: '', anchors: [], ign: new Map(),
+    techMatches: chunk && p.matches?.length ? p.matches.map(m => ({...m, chunk_id:m.chunk_id || chunk})) : null,
     mounted: new Map(), pending: new Map(), wanted: new Set(), images: new Map(),
   };
   desk.enter(session);
@@ -970,7 +998,10 @@ async function openViewer(docId, options) {
   gotoPage(data.target, true);
   await loadWindow(data.target);
   if (V !== session) return;
-  if (chunk && blockNode(chunk) && !V.moved) scrollToChunk(chunk);
+  if (chunk && blockNode(chunk) && !V.moved) {
+    if (V.techMatches || p.table_row) focusSourceRow(chunk, data.target, p.table_row, p.col, V.techMatches?.[0]);
+    else scrollToChunk(chunk);
+  }
   if (q && V.q === q && !V.findSeq) await runFind(true); else updateCount();
   if(V!==session)return;
   if(Number.isFinite(p.pos)&&!V.moved){
@@ -1029,7 +1060,7 @@ function buildViewer() {
       <button class="btn btn-ghost btn-sm" id="vTerms" type="button" title="Сроки действия, пересмотр, редакция">Сроки</button>
       <button class="btn btn-ghost btn-sm" id="vReparse" type="button" title="Распознать документ заново">Перераспознать</button>
       <a class="btn btn-ghost btn-sm" id="vWord" href="/api/docs/${esc(d.id)}/export.docx" title="Скачать распознанный текст (с вашими правками) в Word">Скачать в Word</a>
-      <a class="btn btn-ghost btn-sm" href="${esc(d.url)}" ${d.kind === 'docx' ? 'download' : 'target="_blank" rel="noopener"'}>${d.kind === 'docx' ? 'Оригинал (Word)' : 'Оригинал PDF'}</a>
+      <a class="btn btn-ghost btn-sm" href="${esc(d.url)}" ${d.kind !== 'pdf' ? 'download' : 'target="_blank" rel="noopener"'}>${'Оригинал '+esc(d.kind.toUpperCase())}</a>
       <button class="icon-btn" id="vClose" type="button" title="Закрыть (Esc)" aria-label="Закрыть">${ICON.close}</button>
     </div>
     ${termBanner(d)}
@@ -1052,7 +1083,7 @@ function buildViewer() {
   $('#vPgPrev').onclick = () => gotoPage(curPage() - 1);
   $('#vPgNext').onclick = () => gotoPage(curPage() + 1);
   const f = $('#vFind');
-  f.addEventListener('input', () => { V.q = f.value.trim(); clearTimeout(V.timer); V.search?.abort(); V.timer = setTimeout(() => runFind(false), 250); });
+  f.addEventListener('input', () => { V.techMatches = null; V.q = f.value.trim(); clearTimeout(V.timer); V.search?.abort(); V.timer = setTimeout(() => runFind(false), 250); });
   f.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); stepHit(e.shiftKey ? -1 : 1); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); stepHit(1); }
@@ -1478,6 +1509,27 @@ function blockEl(c, it) {
   if (seg && V.editing === c.id && it.segIdx > 0) { blk.hidden = true; return blk; }     // редактор в первом куске
   if (seg && V.editing !== c.id) { if (c.kind === 'table') fillSegment(body, c, seg, it.segIdx); else fillView(body, c, seg, it.segIdx); }
   else if (V.editing === c.id) fillEditor(body, c); else fillView(body, c);
+  if (V.techMatches && V.editing !== c.id) {
+    techSearch.markBlock(body, c, seg, V.techMatches);
+  }
+  if (c.kind === 'table' && c.data?.length && V.editing !== c.id) {
+    const expand = el('button', {class:'tv-open', type:'button', text:'Открыть таблицу'});
+    expand.onclick = () => {
+      const session = V;
+      const matches = (V.techMatches || []).filter(m => m.chunk_id === c.id);
+      const target = matches.find(m => !seg || m.page === seg.page);
+      openTableView({doc:V.doc, table:c.id, matches, row:target?.row || (seg?.r0 || 0)+1,
+        col:target?.col || 1, signal:V.abort.signal,
+        source: async ({page,row,col}) => {
+          if (session !== V) return;
+          gotoPage(page);
+          await loadWindow(page);
+          if (session === V) focusSourceRow(c.id, page, row, col);
+        }
+      });
+    };
+    blk.insertBefore(expand, body);
+  }
   if (seg && it.segIdx > 0) return blk;
   const edit = el('button', { class: 'icon-btn blk-edit', type: 'button', title: 'Исправить', 'aria-label': 'Исправить' }, ICON.edit);
   edit.onclick = (e) => { e.stopPropagation(); startEdit(c.id); };
@@ -1550,7 +1602,9 @@ function fillSegment(body, c, seg, k) {
   const cols = ruled ? '<colgroup>' + seg.widths.map(w => '<col style="width:' + (w * 100) + '%">').join('') + '</colgroup>' : '';
   const html = rows.map((r, i) => {
     const tag = i < head ? 'th' : 'td';
-    return '<tr>' + r.map((cell, j) => {
+    const repeated = k > 0 && seg.hdr;
+    const rowIndex = repeated && i === 0 ? 1 : seg.r0 + i + (repeated ? 0 : 1);
+    return '<tr data-source-row="' + rowIndex + '">' + r.map((cell, j) => {
       const span = spans.get(i * width + j) ?? 1;
       if (!span) return '';
       return `<${tag} data-col="${j}" rowspan="${span}">${highlight(cell, q)}</${tag}>`;
@@ -1566,7 +1620,7 @@ function fillView(body, c, seg = null, k = 0) {
   if (c.kind === 'table' && c.data) {
     if (c.title) body.appendChild(el('div', { class: 'tbl-cap' }, highlight(c.title, q)));
     const wrap = el('div', { class: 'tbl-scroll' });
-    const rows = c.data.map((r, i) => `<tr>${r.map((cell) => (i === 0 ? '<th>' : '<td>') + highlight(cell, q) + (i === 0 ? '</th>' : '</td>')).join('')}</tr>`).join('');
+    const rows = c.data.map((r, i) => `<tr data-source-row="${i+1}">${r.map((cell,j) => (i === 0 ? '<th' : '<td') + ' data-col="' + j + '">' + highlight(cell, q) + (i === 0 ? '</th>' : '</td>')).join('')}</tr>`).join('');
     wrap.innerHTML = `<table class="tbl">${rows}</table>`;
     body.appendChild(wrap);
     return;
@@ -1847,7 +1901,9 @@ async function saveEdit(id) {
     const y = c.y;
     Object.assign(c, upd); c.y = y;
     if (V.editing === id) { V.editing = null; V.te = null; }
-    replaceBlock(id);
+    if (V.techMatches?.some(m => m.chunk_id === id)) {
+      V.techMatches = null; updateCount(); renderBoxes(); rerenderBlocks();
+    } else replaceBlock(id);
     toast('Сохранено, поиск обновлён');
   } catch (e) { if (V === session && $('.ck-err', blk)) $('.ck-err', blk).textContent = e.message; }
 }
@@ -2013,6 +2069,31 @@ function scrollToChunk(id) {
   updatePager();
 }
 
+function focusSourceRow(chunk, page, tableRow, col, match) {
+  const it = V.items.find(x => x.chunk?.id === chunk && x.sheet === page - 1);
+  if (!it) return;
+  if (match?.col) { col = match.col; tableRow = match.row; }
+  const row = tableRow && it.node.querySelector('tr[data-source-row="' + tableRow + '"]');
+  const cell = row && (row.querySelector('[data-col="' + (col - 1) + '"]') || row.querySelector('.tech-cell'));
+  const mark = match && [...it.node.querySelectorAll('mark')].find(n => n.textContent === (match.text || match.raw));
+  const target = cell || row || mark || it.node.querySelector('.tech-cell,mark');
+  V.active = chunk; markActive();
+  if (row) row.classList.add('tech-row');
+  if (cell) cell.classList.add('tech-cell');
+  const boxes = [...(match?.boxes || [])];
+  if (!boxes.length && it.seg?.box) {
+    const [x0, y0, x1, y1] = it.seg.box;
+    const table = it.node.querySelector('.tbl');
+    const y = row && table?.offsetHeight ? row.offsetTop / table.offsetHeight : 0;
+    boxes.push([x0, y0 + y * (y1 - y0), x1, y1]);
+  }
+  scrollToHit({page,boxes}, target, it.node);
+  const wrap = cell?.closest('.tbl-scroll');
+  if (wrap && wrap.scrollWidth > wrap.clientWidth) {
+    wrap.scrollLeft += cell.getBoundingClientRect().left - wrap.getBoundingClientRect().left - wrap.clientWidth / 3;
+  }
+}
+
 function scrollToHit(h, markEl, blk) {
   computeAnchors();
   const right = $('#vPageScroll'), left = $('#vParse');
@@ -2040,9 +2121,12 @@ function renderBoxes() {
   const total = V.hits.length;
   note.textContent = V.q ? (total ? `совпадений в документе: ${total}` : 'совпадений нет') : '';
   for (const b of $$('.page-boxes', $('#vPageScroll'))) b.innerHTML = '';
+  if (V.techMatches) note.textContent = 'Совпадение по параметрам';
   for (const n of V.images.keys()) {
-    for (const i of V.hitsByPage.get(n) || []) {
-      const h = V.hits[i];
+    const hits = V.techMatches
+      ? V.techMatches.map((m,i) => [i,m]).filter(([,m]) => m.page === n && m.boxes?.length)
+      : (V.hitsByPage.get(n) || []).map(i => [i,V.hits[i]]);
+    for (const [i,h] of hits) {
       const pg = pgEl(h.page);
       const boxes = $('.page-boxes', pg);
       if (!boxes) continue;
@@ -2092,12 +2176,25 @@ function updateCount() {
   const c = $('#vCount');
   if (!c) return;
   c.classList.remove('none');
-  if (!V.q) c.textContent = '';
+  if (V.techMatches) c.textContent = (V.idx + 1) + ' из ' + V.techMatches.length;
+  else if (!V.q) c.textContent = '';
   else if (!V.hits.length) { c.textContent = 'нет совпадений'; c.classList.add('none'); }
   else c.textContent = `${V.idx + 1} из ${V.hits.length}` + (V.mode === 'any' ? ' (по словам)' : '');
-  $('#vPrev').disabled = $('#vNext').disabled = V.hits.length < 2;
+  $('#vPrev').disabled = $('#vNext').disabled = (V.techMatches || V.hits).length < 2;
 }
-function stepHit(dir) {
+async function stepHit(dir) {
+  if (V.techMatches) {
+    const session = V, n = V.techMatches.length;
+    V.idx = (V.idx + dir + n) % n;
+    const m = V.techMatches[V.idx];
+    updateCount();
+    gotoPage(m.page);
+    await loadWindow(m.page);
+    if (V !== session || V.techMatches?.[V.idx] !== m) return;
+    focusSourceRow(m.chunk_id, m.page, null, null, m);
+    renderBoxes();
+    return;
+  }
   if (!V.hits.length) return;
   showHit((V.idx + dir + V.hits.length) % V.hits.length, true);
 }
@@ -2190,7 +2287,7 @@ function runWizard() {
       body.innerHTML = `<label class="fld">Название хранилища (показывается вверху, его можно поменять в настройках)
           <input class="dlg-input" id="wzName" maxlength="40" value="${esc(W.name)}"></label>
         <div class="wiz-choice">
-          <div class="wiz-card ${W.mode === 'storage' ? 'sel' : ''}" data-m="storage"><b>Подключить мою папку</b><span>Папки и PDF берутся с диска как есть, файлы не копируются и не меняются. Поиск строится по ним.</span></div>
+          <div class="wiz-card ${W.mode === 'storage' ? 'sel' : ''}" data-m="storage"><b>Подключить мою папку</b><span>Папки и документы берутся с диска как есть, файлы не копируются и не меняются. Поиск строится по ним.</span></div>
           <div class="wiz-card ${W.mode === 'demo' ? 'sel' : ''}" data-m="demo"><b>Учебный набор</b><span>Попробуйте поиск и печать на примерах из готовых папок.</span></div>
         </div>`;
       for (const c of $$('.wiz-card', body)) c.onclick = () => { W.name = $('#wzName').value; W.mode = c.dataset.m; W.auto_sort = W.mode === 'demo'; draw(); };
@@ -2209,7 +2306,7 @@ function runWizard() {
       body.innerHTML = `<div class="wiz-pathrow"><input class="dlg-input" id="wzPath" placeholder="Например D:\\Документы, \\\\сервер\\общая или /home/user/docs" value="${esc(W.root)}">
           <button class="btn btn-ghost" id="wzGo" type="button">Показать</button></div>
         <div class="wiz-browse" id="wzBrowse"></div><div id="wzProbe"></div>`;
-      const fr = frame('Где лежат документы', 'Укажите папку целиком: вложенные папки станут деревом слева, PDF, DOCX, XLSX, CSV и TXT внутри будут распознаны. Можно ввести путь (в том числе сетевой, например \\\\сервер\\общая) или выбрать папку в списке.', body, {
+      const fr = frame('Где лежат документы', 'Укажите папку целиком: вложенные папки станут деревом слева, поддерживаемые документы, таблицы и изображения попадут в поиск. Можно ввести путь (в том числе сетевой, например \\\\сервер\\общая) или выбрать папку в списке.', body, {
         nextOff: !W.probe,
         onNext: async () => { W.i++; draw(); },
       });
@@ -2346,14 +2443,10 @@ async function pollStatus() {
   const u = s.usage || {};
   const fill = $('#stFill'), txt = $('#stText'), path = $('#stPath');
   if (fill && u.total) fill.style.width = Math.min(100, Math.max(1, 100 * (u.total - u.free) / u.total)) + '%';
-  const legacy = s.legacy_doc || 0;
   if (txt && !state.cfg.local) txt.textContent = 'Документов: ' + s.documents;
   if (txt && state.cfg.local) {
-    txt.textContent = `Документы: ${fmtBytes(u.used)} · свободно на диске ${fmtBytes(u.free)}` + (legacy ? ` · .doc пропущено: ${legacy}` : '');
-    txt.title = legacy ? `Старый формат .doc не читается, пересохраните как .docx:\n${(s.legacy_examples || []).join('\n')}${legacy > 5 ? '\n...' : ''}` : '';
+    txt.textContent = `Документы: ${fmtBytes(u.used)} · свободно на диске ${fmtBytes(u.free)}`;
   }
-  if (legacy && legacy !== state.lastLegacy) toast(`Файлов .doc пропущено: ${legacy}. Пересохраните их как .docx`, true);
-  state.lastLegacy = legacy;
   if (path) path.textContent = s.root || '';
   if (s.storage_error && s.storage_error !== state.lastStErr) toast(s.storage_error, true);
   state.lastStErr = s.storage_error;

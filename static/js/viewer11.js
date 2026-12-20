@@ -296,7 +296,7 @@ function createViewer11({ $, el, store, api, toast, open, current, curPage, resi
     const head = el('header'), foot = el('footer'), body = el('div',{class:'v11-paper',text:'Загружаю…'});
     const count=el('span',{'aria-live':'polite'});
     const prev=button('←','Назад',()=>move(-1)), next=button('→','Далее',()=>move(1));
-    const id=encodeURIComponent(doc.id), grid=['xlsx','csv','txt'].includes(doc.kind);
+    const id=encodeURIComponent(doc.id), grid=doc.grid;
     let page=1, total=Math.max(1,doc.pages||1), pending;
     function show() {
       modal.close();

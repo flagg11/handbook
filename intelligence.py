@@ -7,6 +7,8 @@ from collections import Counter
 from itertools import zip_longest
 
 import searchindex as db
+import techsearch
+from document_formats import TABLES
 
 
 def normalize(s):
@@ -103,7 +105,7 @@ def _document_condition(opts, folder):
         if edition and (edition == 'old') != bool(doc.get('superseded_by')):
             return False
         pages, scans = doc['pages'] or 0, doc['ocr_pages'] or 0
-        if source == 'table' and not (doc['tables'] or doc['name'].lower().endswith(('.csv', '.xlsx'))):
+        if source == 'table' and not (doc['tables'] or doc['name'].lower().endswith(TABLES)):
             return False
         if source == 'ocr' and not scans:
             return False
@@ -136,13 +138,14 @@ def search(query, folder, fix, old, expand, opts=None):
     condition = _document_condition(opts, folder)
     exact, match_case = opts.get('exact') == '1', opts.get('case') == '1'
     old = old or opts.get('edition') == 'old'
+    conditions, remaining = techsearch.plan(query, opts)
     phrases, negative, words, filters = [], [], [], {}
     def fold(s):
         if match_case:
             return ' '.join(s.split())
         return normalize(s)
 
-    for token in re.findall(r'(?:[^\s"]|"[^"]*")+',query):
+    for token in re.findall(r'(?:[^\s"]|"[^"]*")+',remaining):
         name,sep,value = token.partition(':')
         if sep and name.lower() in ('title','id','type','is'):
             key = name.lower()
@@ -185,6 +188,9 @@ def search(query, folder, fix, old, expand, opts=None):
         body = fold(row['text']+' '+d['name'])
         return all(p in body for p in phrases) and not any(p in body for p in negative)
 
+    if conditions:
+        return techsearch.search(query, conditions, remaining, q, folder, old or filters.get('is')=='old',
+                                 allowed, accept, opts)
     if filters or phrases or negative or literal:
         res = db._search_core(q,20,3,folder,old or filters.get('is')=='old',allowed,accept,literal)
         res.update(folders=[],effective=q)

@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 
 import snowballstemmer
+import techindex
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("HANDBOOK_DB", os.path.join(BASE_DIR, "data", "index.sqlite3"))
@@ -97,7 +98,7 @@ def init_db():
                 dst.close()
     with connect() as con:
         con.execute("PRAGMA journal_mode=WAL")
-        con.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + """
+        con.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + techindex.SCHEMA + """
             CREATE TABLE IF NOT EXISTS hb_jobs(doc_id TEXT PRIMARY KEY, state TEXT, options TEXT,
                 error TEXT DEFAULT '', updated REAL, attempts INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS hb_edits(id INTEGER PRIMARY KEY, doc_id TEXT, chunk_id INTEGER,
@@ -124,6 +125,7 @@ def init_db():
                                  ("docs", "superseded_by", "TEXT"), ("docs", "edition", "TEXT")):
             if col not in [r[1] for r in con.execute(f"PRAGMA table_info({table})")]:  # база до режима с подключённой папкой
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        techindex.migrate(con)
         con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
@@ -510,6 +512,7 @@ def index_document(doc_id, pages, chunks):
         _drop_chunks(con, doc_id)
         con.execute("DELETE FROM pages WHERE doc_id=?", (doc_id,))
         insert_rows(con, doc_id, pages, chunks)
+        techindex.reindex(con, doc_id)
 
 
 def insert_rows(con, doc_id, pages, chunks, start=0):
@@ -646,6 +649,7 @@ def update_chunk(chunk_id, text=None, rows=None):
                     (chunk_id, _index_text(new_text), title_idx))
         from intelligence import extract
         extract(con,row["doc_id"])
+        techindex.reindex(con, row["doc_id"], chunk_id)
         return row["doc_id"]
 
 

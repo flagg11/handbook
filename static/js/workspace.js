@@ -236,6 +236,11 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     const top=$('.v-top',host), addr=$('#cellAddr'), find=$('#vFind'), area=$('.gridView'), foot=$('.sheetTabs');
     let seq=0,found=[],index=-1,timer,findSeq=0;
     find.value=v.q;
+    if(v.doc.kind!=='txt')top.append(button('Открыть таблицу',()=>openTableView({
+      doc:v.doc,sheet:g.page,row:g.row,col:g.col,signal:v.abort.signal,
+      matches:(v.techMatches || []).filter(m=>m.page===g.page),
+      source:({page,row,col})=>jump(page,row,col).catch(report)
+    }),'Сортировка, фильтры и выделение диапазонов'));
     top.append(button('↑',()=>step(-1),'Предыдущее'),button('↓',()=>step(1),'Следующее'),
       button('Копировать',()=>copy(v.value||'')),el('a',{href:v.doc.url,download:'',text:'Оригинал'}),button('×',()=>remove(v.doc.id),'Закрыть'));
     async function jump(page,row,col) {
@@ -249,6 +254,7 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
         v.key=key;
         v.cells=new Map(data.cells.map(([r,c,x,f])=>[r+':'+c,[x,f]]));
         const table=el('table'),head=table.insertRow();
+        const marked=new Set((v.techMatches||[]).filter(m=>m.page===page).map(m=>m.row+':'+m.col));
         head.append(el('th'));
         const endR=Math.min(r0+59,sheet.rows),endC=Math.min(c0+11,sheet.cols);
         for(let c=c0;c<=endC;c++)head.append(el('th',{text:letters(c)}));
@@ -265,6 +271,10 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
             const td=tr.insertCell(), [value,formula]=v.cells.get(id)||['',''];
             td.dataset.cell=id;
             td.textContent=value||formula;
+            if(marked.has(id)){
+              tr.classList.add('tech-row');
+              td.classList.add('tech-cell');
+            }
             if(merge){
               td.colSpan=Math.min(endC,merge[2])-c+1;td.rowSpan=Math.min(endR,merge[3])-r+1;
               if(!value&&!formula)td.textContent='↖ '+letters(merge[0])+merge[1];
@@ -310,7 +320,14 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
       $('#matches').textContent=v.q?found.length+' совп.':'';
       if(go){index=-1;await step(1);}
     }
-    find.oninput=()=>{v.q=find.value;clearTimeout(timer);timer=setTimeout(()=>findAll(true).catch(report),240);};
+    find.oninput=()=>{
+      if(v.techMatches){
+        v.techMatches=null;
+        found=[];index=-1;$('#matches').textContent='';
+        area.querySelectorAll('.tech-row,.tech-cell').forEach(n=>n.classList.remove('tech-row','tech-cell'));
+      }
+      v.q=find.value;clearTimeout(timer);timer=setTimeout(()=>findAll(true).catch(report),240);
+    };
     find.onkeydown=e=>{if(e.key==='Enter')step(e.shiftKey?-1:1);};
     addr.onkeydown=e=>{
       if(e.key!=='Enter')return;
@@ -326,7 +343,12 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     const sheet=sheets[(p.page||1)-1];
     if(p.row>sheet.rows||p.col>sheet.cols)toast('Адрес изменился. Открыто начало листа',true);
     await jump(p.page||1,p.row>sheet.rows?1:p.row||1,p.col>sheet.cols?1:p.col||1);
-    if(v.q)await findAll(!p.row);
+    if(current()!==v)return;
+    if(v.techMatches){
+      found=v.techMatches.map(m=>[m.page,m.row,m.col]);
+      index=0;
+      $('#matches').textContent='1 / '+found.length;
+    }else if(v.q)await findAll(!p.row);
   }
   async function reparse(partial) {
     const v=current(),d=v.doc,p=loc(),opts={};
@@ -380,7 +402,8 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     const m=panel('Расширенный поиск');
     const q=el('input',{placeholder:'Слова, "точная фраза", -исключение'});q.value=search().value;
     const title=el('input',{placeholder:'Часть названия'}),id=el('input',{placeholder:'Номер, например ТК-146'});
-    const format=el('select',{},'<option value="">Любой формат</option>'+['pdf','docx','xlsx','csv','txt'].map(x=>'<option>'+x+'</option>').join(''));
+    const format=el('select',{},'<option value="">Любой формат</option>');
+    for (const kind of state.formats) format.add(new Option(kind.toUpperCase(),kind));
     const mode=el('select',{},'<option value="">Все фрагменты</option><option value="table">Таблицы</option><option value="ocr">Сканы OCR</option><option value="edited">С правками</option><option value="expired">Истёк срок</option><option value="old">Заменённые</option>');
     const query=()=>[q.value,title.value&&'title:"'+title.value+'"',id.value&&'id:'+id.value,format.value&&'type:'+format.value,mode.value&&'is:'+mode.value].filter(Boolean).join(' ');
     m.append(q,title,id,format,mode,button('Найти',()=>runQuery(query())),button('Сохранить запрос',()=>{

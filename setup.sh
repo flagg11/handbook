@@ -58,6 +58,9 @@ else
 fi
 echo
 
+echo "Для DOC, ODT, RTF, PPT, PPTX и ODP нужен LibreOffice с Writer и Impress."
+echo "Для DjVu нужен ddjvu из DjVuLibre в PATH. Подробнее в docs/formats-1.2.md."
+echo
 echo "Установка завершена."
 if [ "$NORUN" = 1 ]; then exit 0; fi
 echo "Запускаю Handbook..."

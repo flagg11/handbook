@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 
 import docparse
+from document_formats import IMAGES
 
 # Serialise PDF work across concurrent viewer requests (PyMuPDF).
 lock = threading.RLock()
@@ -84,6 +85,7 @@ def image(doc, path, number, info, width, roots):
         if cache.exists():
             return cache.read_bytes()
         data, _, _ = docparse.render_page_png(path, number, width=width, skew=info['skew'],
-                                              ocr_page=info['source'] == 'ocr')
+                                              ocr_page=info['source'] == 'ocr',
+                                              preserve_color=Path(doc['path']).suffix.lower() in IMAGES)
         put(cache, data, roots)
         return data
