@@ -343,3 +343,6 @@ button.chip:hover{filter:brightness(.95);}
 .sheet .tbl.ruled{table-layout:fixed; line-height:1.15;}
 .sheet .tbl.ruled th,.sheet .tbl.ruled td{border-color:#69727f; padding:.04em .28em; overflow-wrap:anywhere; hyphens:auto;}
 .sheet .tbl.ruled th{background:transparent; font-weight:normal; text-align:center; vertical-align:middle;}
+
+.read-only :is(#uploadBtn,#newFolderBtn,#sortInboxBtn,#reparseAllBtn,#vReparse,#vTerms,.blk-edit,.col-actions button),
+#settingsBtn[hidden] { display: none !important; }

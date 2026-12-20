@@ -16,3 +16,10 @@ _to_delete/
 !.env.example
 handbook.env*
 env.bat
+
+# Internal reviews and design drafts
+/docs/dependency-audit.md
+/docs/security-audit.md
+/docs/security-summary.md
+/docs/ux-audit-*.html
+/docs/interface-ideas.html

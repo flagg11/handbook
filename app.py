@@ -1,9 +1,12 @@
 import json
+import sys
+import time
 import os
 import hashlib
 import hmac
 import re
 import shutil
+import sqlite3
 import threading
 import urllib.parse
 import uuid
@@ -31,7 +34,11 @@ import exportdoc
 import searchindex as index
 import storage
 
-VERSION = "1.0.0"
+import library11
+import print_service
+import trash11
+
+VERSION = "1.1.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 SAMPLES_DIR = os.path.join(BASE_DIR, "samples")
@@ -51,17 +58,20 @@ _booted = False
 
 
 # доступ
+index.READ_ONLY = CONFIG.read_only
 HOST, PORT = CONFIG.host, CONFIG.port
 ACCESS_USER, ACCESS_PASSWORD = CONFIG.user, CONFIG.password
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 EXTRA_HOSTS = CONFIG.allowed
-if CONFIG.network and not CONFIG.auth:
+if (CONFIG.network or CONFIG.behind_proxy) and not CONFIG.auth:
     print("Handbook доступен по сети без авторизации. Пользователи, имеющие сетевой доступ к приложению, "
           "могут получить доступ к документации и доступным операциям.", flush=True)
 
 
 def _host_ok(host_header):
     host = (host_header or "").strip().lower()
+    if not re.fullmatch(r"(?:[a-z0-9._-]+|\[[0-9a-f:]+\])(?::[0-9]{1,5})?", host):
+        return False
     name = host.split("]")[0] + "]" if host.startswith("[") else host.split(":")[0]
     return name in LOCAL_HOSTS or host in EXTRA_HOSTS or name in EXTRA_HOSTS
 
@@ -74,15 +84,11 @@ def _valid_upload(path, ext):
             return head.startswith(b"%PDF")
         if ext in (".csv",".txt"):
             return bool(head) and (b"\x00" not in head or head.startswith((b"\xff\xfe",b"\xfe\xff")))
-        if ext == ".xlsx":
+        if ext in (".xlsx", ".docx") and head.startswith(b"PK"):
             with zipfile.ZipFile(path) as z:
-                return "xl/workbook.xml" in z.namelist()
-        if ext == ".docx":
-            if not head.startswith(b"PK"):
-                return False
-            with zipfile.ZipFile(path) as z:
-                return "word/document.xml" in z.namelist()
-    except (OSError, zipfile.BadZipFile):
+                sheets.check_office(z, "xl/workbook.xml" if ext == ".xlsx" else "word/document.xml")
+            return True
+    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile):
         return False
     return False
 
@@ -119,6 +125,7 @@ def doc_to_json(d, rel=None):
     rel = rel or index.relations()
     sup_by = d.get("superseded_by") or None
     old_id = rel["replaces"].get(d["id"])
+    local = _local_client()
     return {
         "valid_until": d.get("valid_until"), "review_until": d.get("review_until"), "edition": d.get("edition") or "",
         "term": index.term_state(d),
@@ -126,22 +133,34 @@ def doc_to_json(d, rel=None):
         "replaces": old_id, "replaces_name": rel["names"].get(old_id) if old_id else None,
         "dup_of": rel["dup"].get(d["id"]), "editions": rel["group"].get(d["id"], 1),
         "id": d["id"], "folder": d["folder"], "name": d["name"],
+        "modified_date": time.strftime("%Y-%m-%d", time.localtime(d["mtime"])) if d.get("mtime") else "",
+        "size_bytes": d["size_bytes"], "mtime": d.get("mtime"), "uploaded_at": d.get("uploaded_at"),
+        "edited": d["id"] in rel["edited"],
+        **rel["marks"].get(d["id"], {"pinned": False, "color": ""}),
         "size": human_size(d["size_bytes"]), "date": d["date_label"], "author": d["author"],
         "status": d["status"], "pages": d["pages"], "ocr_pages": d["ocr_pages"], "tables": d["tables"],
-        "chunks": d["chunks"], "warnings": [w for w in (d["warnings"] or "").split("\n") if w],
-        "error": d["error"], "url": f"/files/{d['id']}",
+        "chunks": d["chunks"], "warnings": [w for w in (d["warnings"] or "").split("\n") if w] if local else [],
+        "error": d["error"] if local or not d["error"] else "Ошибка обработки", "url": f"/files/{d['id']}",
         "kind": Path(d["path"]).suffix.lower()[1:], "revision": (d.get("sha256") or "")[:16],
         "auto": bool(d["auto"]), "confidence": d["confidence"], "reason": d["reason"],
         "needs_review": bool(d["needs_review"]), "want_sort": bool(d["want_sort"]),
     }
 
 
-def folder_to_json(f):
-    return {"id": f["id"], "parent": f["parent_id"], "name": f["name"], "system": bool(f["system"]),
+def folder_to_json(f, labels=None):
+    labels = labels if labels is not None else index.labels("folder")
+    return {**labels.get(f["id"], {"pinned": False, "color": ""}), "id": f["id"], "parent": f["parent_id"], "name": f["name"], "system": bool(f["system"]),
             "docs": f["docs"], "total": f["total"]}
 
 
+def _source_allowed(doc):
+    base = storage.root() if storage.active() else (SAMPLES_DIR if doc["sample"] else UPLOAD_DIR)
+    return bool(base) and storage.contained(base, doc["path"]) and storage.is_doc(doc["path"])
+
+
 def pdf_path(doc):
+    if not _source_allowed(doc):
+        raise ValueError("Источник недоступен")
     # pdf, из которого читаем: сам файл или конвертация для word
     path = doc["path"]
     if not path.lower().endswith(".docx"):
@@ -150,7 +169,14 @@ def pdf_path(doc):
     with _conv_lock:
         if not os.path.exists(dst) or os.path.getmtime(dst) < os.path.getmtime(path):
             os.makedirs(CONV_DIR, exist_ok=True)
-            docxconv.docx_to_pdf(path, dst)
+            with zipfile.ZipFile(path) as z:
+                sheets.check_office(z, "word/document.xml")
+            tmp = dst + "." + uuid.uuid4().hex + ".pdf"
+            try:
+                docxconv.docx_to_pdf(path, tmp)
+                os.replace(tmp, dst)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
     return dst
 
 
@@ -169,7 +195,7 @@ storage.on_drop = drop_doc_caches
 
 def _remove_doc_files(doc):
     # в демо файл удаляем с диска, в папке им уже занимается storage (корзина)
-    if not storage.active() and not doc["sample"] and os.path.exists(doc["path"]):
+    if not storage.active() and not doc["sample"] and _source_allowed(doc) and os.path.exists(doc["path"]):
         os.remove(doc["path"])
     drop_doc_caches(doc["id"])
 
@@ -205,6 +231,11 @@ def ingest(doc_id, options=None):
     if not doc:
         return
     try:
+        if not _source_allowed(doc):
+            raise ValueError("Источник недоступен")
+        if os.path.getsize(doc["path"]) > 256 * 1024**2:
+            raise ValueError("Превышен лимит индексации 256 МБ")
+        library11.queue_stats.start(doc_id)
         digest = _sha256_file(doc["path"])
         source = pdf_path(doc)
         span = options.get("span")
@@ -231,8 +262,10 @@ def ingest(doc_id, options=None):
             raise ValueError("Файл изменился в процессе чтения")
         jobs.publish(doc,result,digest,span,options.get("reset",False))
     except Exception as exc:
+        library11.queue_stats.finish(doc_id, None)
         jobs.fail(doc_id,exc)
         return
+    library11.queue_stats.finish(doc_id, Path(doc["path"]).suffix.lower())
     classify.forget(doc_id)
     if not span:
         shutil.rmtree(os.path.join(PAGES_DIR, doc_id), ignore_errors=True)
@@ -284,7 +317,8 @@ def _backfill_hashes():
     """файлы, добавленные до появления проверки дублей, получают отпечаток в фоне"""
     for d in index.docs_without_hash():
         try:
-            index.set_hash(d["id"], _sha256_file(d["path"]))
+            if _source_allowed(d):
+                index.set_hash(d["id"], _sha256_file(d["path"]))
         except OSError:
             continue
 
@@ -303,7 +337,18 @@ def boot_once():
     with _boot_lock:
         if _booted:
             return
+        if CONFIG.read_only:
+            if not storage.configured() or not os.path.isfile(index.DB_PATH):
+                abort(503, description="Сначала настройте и проиндексируйте хранилище в режиме записи.")
+            with index.connect() as c:
+                if c.execute("PRAGMA user_version").fetchone()[0] != index.SCHEMA_VERSION:
+                    abort(503, description="Сначала обновите индекс в режиме записи.")
+                c.execute("SELECT updated FROM hb_jobs LIMIT 1")
+            docparse.OCR_ENABLED = bool(storage.load()["ocr"])
+            _booted = True
+            return
         index.init_db()
+        trash11.recover(sys.modules[__name__])
         jobs.control("recover")
         activate()
         _booted = True
@@ -313,13 +358,19 @@ def boot_once():
 OPEN_PREFIXES = ("/static/", "/api/config", "/api/setup", "/api/fs/")
 
 
+SAFE = {"GET", "HEAD", "OPTIONS"}
+
+
 @app.before_request
 def _guard():
     if not _host_ok(request.host):
         return _error("Недопустимое имя хоста", 400)
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
+    if request.method not in SAFE:
         origin = request.headers.get("Origin")
-        if origin and urllib.parse.urlparse(origin).netloc.lower() != request.host.lower():
+        scheme = "https" if CONFIG.behind_proxy else request.scheme
+        valid = (origin.lower() == f"{scheme}://{request.host.lower()}" if origin is not None
+                 else request.headers.get("X-Handbook-Request") == "1")
+        if not valid or request.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
             return _error("Запрос с другого сайта отклонён", 403)
     if CONFIG.auth:
         auth = request.authorization
@@ -329,16 +380,31 @@ def _guard():
             return Response("Нужен пароль", 401, {"WWW-Authenticate": 'Basic realm="Handbook", charset="UTF-8"'})
 
 
+    if CONFIG.read_only and request.method not in SAFE and request.endpoint != "download_zip":
+        return _error("Включён режим только для чтения", 403)
+    if len(request.query_string) > 16384 or len(request.args.get("q", "")) > 500:
+        return _error("Слишком длинный запрос", 400)
+    if request.method not in SAFE and request.endpoint != "upload_file":
+        if request.content_length is None and request.environ.get("wsgi.input_terminated"):
+            return _error("Укажите размер запроса", 411)
+        if (request.content_length or 0) > 2 * 1024**2:
+            return _error("Превышен размер запроса", 413)
+        if request.is_json and not isinstance(request.get_json(silent=True), dict):
+            return _error("Ожидался объект JSON", 400)
+
+
 @app.after_request
 def _headers(resp):
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     resp.headers.setdefault("Content-Security-Policy",
                             "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
-                            "script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-    if request.path.startswith("/api/"):
-        resp.headers.setdefault("Cache-Control", "no-store")
+                            "script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    if request.endpoint != "static" or resp.status_code >= 400:
+        resp.headers["Cache-Control"] = "private, no-store"
     return resp
 
 
@@ -358,7 +424,8 @@ def home():
 # папки
 @app.route("/api/folders", methods=["GET"])
 def folders_list():
-    return jsonify([folder_to_json(f) for f in index.list_folders()])
+    labels = index.labels("folder")
+    return jsonify([folder_to_json(f, labels) for f in index.list_folders()])
 
 
 @app.route("/api/folders", methods=["POST"])
@@ -394,6 +461,8 @@ def folders_update(fid):
 @app.route("/api/folders/<fid>", methods=["DELETE"])
 def folders_delete(fid):
     try:
+        if storage.load()["trash"]:
+            return jsonify(trash11.remove_folder(sys.modules[__name__], fid))
         docs = storage.delete_folder(fid) if storage.active() else index.delete_folder(fid)
     except LookupError as exc:
         return _error(str(exc), 404)
@@ -517,6 +586,8 @@ def delete_upload(doc_id):
     if doc is None:
         return _error("Файл не найден", 404)
     try:
+        if storage.load()["trash"]:
+            return jsonify(trash11.remove_doc(sys.modules[__name__], doc_id))
         if storage.active():
             storage.delete_doc(doc_id)
         else:
@@ -530,7 +601,7 @@ def delete_upload(doc_id):
 @app.route("/api/docs/<doc_id>/reparse", methods=["POST"])
 def doc_reparse(doc_id):
     doc = index.get_document(doc_id)
-    if doc is None or not os.path.exists(doc["path"]):
+    if doc is None or not _source_allowed(doc) or not os.path.exists(doc["path"]):
         return _error("Файл не найден", 404)
     data = request.get_json(silent=True) or {}
     span = data.get("span")
@@ -552,8 +623,11 @@ def queue():
             return _error("Состояние задания изменилось",409)
         jobs.kick(_executor,ingest)
     with index.connect() as c:
-        return jsonify(paused=jobs.paused(c),jobs=[dict(r) for r in c.execute(
-            "SELECT * FROM hb_jobs ORDER BY updated DESC")])
+        rows = [dict(r) for r in c.execute("SELECT * FROM hb_jobs ORDER BY updated DESC")]
+        if not _local_client():
+            for row in rows:
+                row["error"] = "Ошибка обработки" if row["error"] else ""
+        return jsonify(paused=jobs.paused(c), jobs=rows)
 
 
 @app.get("/api/docs/<doc_id>/edits")
@@ -580,7 +654,7 @@ def reparse_many():
             continue
         if (scope is not None and d["folder"] not in scope) or d["status"] == "processing":
             continue
-        if not os.path.exists(d["path"]):
+        if not _source_allowed(d) or not os.path.exists(d["path"]):
             continue
         count += int(submit_ingest(d["id"]))
     return jsonify({"count": count})
@@ -796,7 +870,7 @@ def doc_find(doc_id):
 @app.route("/api/docs/<doc_id>/page/<int:page_no>.png")
 def doc_page_image(doc_id, page_no):
     doc = index.get_document(doc_id)
-    if doc is None or not os.path.exists(doc["path"]):
+    if doc is None or not _source_allowed(doc) or not os.path.exists(doc["path"]):
         abort(404)
     if doc["path"].lower().endswith(sheets.EXTS):
         abort(404)
@@ -818,7 +892,7 @@ def search():
     folder = request.args.get("folder") or None
     try:
         return jsonify(intel.search(q,folder,request.args.get("fix")!="0",request.args.get("old")=="1",
-                                    request.args.get("expand")!="0"))
+                                    request.args.get("expand")!="0", request.args))
     except ValueError as exc:
         return _error(str(exc))
 
@@ -858,8 +932,8 @@ def compare():
 
 @app.route("/api/diagnostics",methods=["GET","POST"])
 def diagnostics():
-    if request.method=="POST" and (not _local_client() or request.headers.get("X-Clear")!="pages"):
-        return _error("Очистка доступна только локально",403)
+    if request.method == "POST" and request.headers.get("X-Clear") != "pages":
+        return _error("Подтвердите очистку кеша страниц",403)
     total = 0
     for folder in (PAGES_DIR,FIGS_DIR):
         for root,dirs,files in os.walk(folder):
@@ -876,7 +950,12 @@ def diagnostics():
                     pass
     with index.connect() as c:
         edits = [dict(r) for r in c.execute("SELECT doc_id,state,count(*) n FROM hb_edits GROUP BY doc_id,state")]
-    return jsonify(version=VERSION,auth=bool(CONFIG.auth),cache=total,db=os.path.getsize(index.DB_PATH),edits=edits,ocr=docparse.ocr_status(),local=_local_client())
+    return jsonify(version=VERSION,auth=bool(CONFIG.auth),cache=total,db=os.path.getsize(index.DB_PATH),edits=edits,ocr=_ocr_summary(),local=_local_client())
+
+
+def _ocr_summary():
+    status = docparse.ocr_status()
+    return status if _local_client() else {"engine": status["engine"]}
 
 
 @app.route("/api/status")
@@ -885,26 +964,34 @@ def status():
     cfg = storage.load()
     with index.connect() as c:
         revision = c.execute("SELECT max(updated) FROM hb_jobs").fetchone()[0]
+        label_rev = c.execute("SELECT value FROM meta WHERE key='labels:updated'").fetchone()
+        rows = c.execute("""SELECT j.doc_id,d.path FROM hb_jobs j JOIN docs d ON d.id=j.doc_id
+                            WHERE j.state IN ('waiting','running')""").fetchall()
+        progress = library11.queue_stats.estimate(rows, jobs.paused(c) or CONFIG.read_only)
+    low = library11.disk_low(Path(index.DB_PATH).parent) or library11.disk_low(
+        storage.root() if storage.active() else BASE_DIR)
     return jsonify({
-        "ocr": docparse.ocr_status(),
+        "ocr": _ocr_summary(),
         "documents": len(docs),
         "processing": sum(1 for d in docs if d["status"] in ("processing", "queued")),
-        "rev": f"{storage.rev}-{revision}",
+        "rev": f"{storage.rev}-{revision}-{label_rev[0] if label_rev else ''}",
+        "queue": progress, "disk_low": low,
         "scanning": storage.state["scanning"],
-        "storage_error": storage.state["error"],
+        "storage_error": storage.state["error"] if _local_client() else "",
         "legacy_doc": len(storage.state["legacy"]),
-        "legacy_examples": storage.state["legacy"][:5],
-        "usage": storage.usage(),
-        "root": cfg["root"] if storage.active() else "",
+        "legacy_examples": storage.state["legacy"][:5] if _local_client() else [],
+        "usage": storage.usage() if _local_client() else {},
+        "root": cfg["root"] if _local_client() and storage.active() else "",
     })
 
 
 # настройки и подключение
 def config_to_json():
     cfg = storage.load()
-    return {"version": VERSION, "configured": cfg["configured"], "mode": cfg["mode"], "app_name": cfg["app_name"], "root": cfg["root"],
+    return {"version": VERSION, "configured": cfg["configured"], "mode": cfg["mode"], "app_name": cfg["app_name"], "root": cfg["root"] if _local_client() else "",
+            "read_only": CONFIG.read_only, "local": _local_client(),
             "auto_sort": cfg["auto_sort"], "inbox_name": cfg["inbox_name"], "scan_interval": cfg["scan_interval"],
-            "ocr": cfg["ocr"], "trash": cfg["trash"], "ocr_available": docparse.ocr_status()}
+            "ocr": cfg["ocr"], "trash": cfg["trash"], "ocr_available": _ocr_summary()}
 
 
 @app.route("/api/config", methods=["GET"])
@@ -928,10 +1015,10 @@ def config_patch():
 
 
 def _local_client():
-    # за прокси на этом же компьютере все приходят с 127.0.0.1 - прокси выдаёт заголовок, по нему отличаем
-    if request.headers.get("X-Forwarded-For") or request.headers.get("Forwarded"):
+    if CONFIG.behind_proxy or any(k.lower().startswith(("forwarded", "x-forwarded-", "x-real-ip"))
+                                  for k in request.headers.keys()):
         return False
-    return request.remote_addr in ("127.0.0.1", "::1", None)
+    return request.remote_addr in ("127.0.0.1", "::1")
 
 
 @app.route("/api/fs/list")
@@ -976,12 +1063,15 @@ def setup():
     root = ""
     if mode == "storage":
         path = storage._norm(str(data.get("root") or ""))
-        if not data.get("root") or not os.path.isdir(path):
+        if not data.get("root") or not os.path.isdir(path) or storage._link(path):
             return _error("Укажите существующую папку с документами")
         if not os.access(path, os.R_OK):
             return _error("Нет доступа к этой папке")
         root = path
-        index.reset_all()  # индекс от старого хранилища не нужен
+        try:
+            index.reset_all()
+        except (OSError, sqlite3.Error, RuntimeError):
+            return _error("Не удалось сохранить копию или переключить индекс. Проверьте права и свободное место.", 503)
         for d in (PAGES_DIR, FIGS_DIR):
             shutil.rmtree(d, ignore_errors=True)
         classify._counts.clear()
@@ -1017,7 +1107,7 @@ def storage_rescan():
 @app.route("/files/<doc_id>")
 def serve_file(doc_id):
     doc = index.get_document(doc_id)
-    if doc is None or not os.path.exists(doc["path"]):
+    if doc is None or not _source_allowed(doc) or not os.path.exists(doc["path"]):
         abort(404)
     if doc["path"].lower().endswith(sheets.EXTS):
         return send_file(doc["path"],as_attachment=True,download_name=doc["name"],mimetype="application/octet-stream")
@@ -1059,23 +1149,33 @@ def cells(doc_id):
     return jsonify(result)
 
 
+for extension in (library11, print_service, trash11):
+    extension.register(sys.modules[__name__])
+
+
 if __name__ == "__main__":
     import webbrowser
-    from werkzeug.serving import make_server
+    from werkzeug.serving import make_server, WSGIRequestHandler
+
+    class PrivateHandler(WSGIRequestHandler):
+        def log_request(self, *args, **kwargs):
+            # Стандартный access log содержит поисковые строки.
+            pass
 
     try:
-        server = make_server(HOST, PORT, app, threaded=True)
+        server = make_server(HOST, PORT, app, threaded=True, request_handler=PrivateHandler)
     except (OSError, SystemExit, ValueError):
         raise SystemExit("Не удалось запустить Handbook. Проверьте HANDBOOK_HOST и свободен ли HANDBOOK_PORT.") from None
     address = f"[{HOST}]" if ":" in HOST else HOST
     print(f"Handbook {VERSION} слушает {address}:{PORT}", flush=True)
-    print("Сетевой доступ:", "включён" if CONFIG.network else "отключён")
+    print("Сетевой доступ:", "включён" if CONFIG.network or CONFIG.behind_proxy else "отключён")
+    print("Только чтение:", "да" if CONFIG.read_only else "нет")
     print("Авторизация:", "включена" if CONFIG.auth else "отключена")
     if CONFIG.network:
         print("Разрешённые сетевые имена и адреса:", ", ".join(sorted(EXTRA_HOSTS)) or "укажите HANDBOOK_ALLOWED_HOSTS")
     else:
         print(f"Локальный адрес: http://{address}:{PORT}/")
-    if not CONFIG.network and not CONFIG.no_browser:
+    if not CONFIG.network and not CONFIG.behind_proxy and not CONFIG.no_browser:
         threading.Timer(0.5, webbrowser.open, args=(f"http://{address}:{PORT}/",)).start()
     print("OCR:", docparse.ocr_status().get("engine") or "недоступен", flush=True)
     try:

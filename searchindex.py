@@ -59,10 +59,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(body, title, tokenize='
 """
 
 
+READ_ONLY = False
+
+
 @contextmanager
 def connect():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    con = sqlite3.connect(DB_PATH, timeout=30)
+    if READ_ONLY:
+        from pathlib import Path
+        con = sqlite3.connect(Path(DB_PATH).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        con.execute("PRAGMA query_only=ON")
+    else:
+        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+        con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
     try:
         yield con
@@ -99,6 +107,10 @@ def init_db():
                 cols INTEGER, merges TEXT, PRIMARY KEY(doc_id,page));
             CREATE TABLE IF NOT EXISTS hb_links(doc_id TEXT, page INTEGER, label TEXT, section TEXT,
                 UNIQUE(doc_id,page,label,section));
+            CREATE TABLE IF NOT EXISTS hb_labels(
+                kind TEXT NOT NULL, object_id TEXT NOT NULL, pinned INTEGER DEFAULT 0,
+                color TEXT DEFAULT '', PRIMARY KEY(kind,object_id));
+            CREATE INDEX IF NOT EXISTS idx_edited_docs ON chunks(doc_id) WHERE edited=1;
             CREATE TABLE IF NOT EXISTS hb_terms(term TEXT PRIMARY KEY, meaning TEXT);
             CREATE INDEX IF NOT EXISTS grid_rows ON chunks(doc_id,page,cast(section AS integer));
             CREATE INDEX IF NOT EXISTS chunks_sequence ON chunks(doc_id,seq);
@@ -294,7 +306,7 @@ def set_hash(doc_id, digest):
 
 def docs_without_hash():
     with connect() as con:
-        return [dict(r) for r in con.execute("SELECT id, path FROM docs WHERE sha256 IS NULL OR sha256=''")]
+        return [dict(r) for r in con.execute("SELECT id, path, sample FROM docs WHERE sha256 IS NULL OR sha256=''")]
 
 
 def find_by_hash(digest, exclude=None):
@@ -305,9 +317,22 @@ def find_by_hash(digest, exclude=None):
     return dict(row) if row else None
 
 
+def labels(kind, connection=None):
+    if connection is None:
+        with connect() as con:
+            return labels(kind, con)
+    # Older read-only snapshots may not yet have the optional metadata table.
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hb_labels'").fetchone():
+        return {}
+    return {r[0]: {"pinned": bool(r[1]), "color": r[2]}
+            for r in connection.execute("SELECT object_id,pinned,color FROM hb_labels WHERE kind=?", (kind,))}
+
+
 def relations():
     """связи между документами: дубли (по содержимому файла) и «кто кого заменил»"""
     with connect() as con:
+        edited = {r[0] for r in con.execute("SELECT DISTINCT doc_id FROM chunks WHERE edited=1")}
+        marks = labels("doc", con)
         rows = con.execute("SELECT id, name, sha256, superseded_by FROM docs ORDER BY uploaded_at, rowid").fetchall()
     first, dup, replaces = {}, {}, {}
     for r in rows:
@@ -333,7 +358,7 @@ def relations():
     sizes = {}
     for i in parent:
         sizes[find(i)] = sizes.get(find(i), 0) + 1
-    return {"dup": dup, "replaces": replaces, "names": {r["id"]: r["name"] for r in rows},
+    return {"edited": edited, "marks": marks, "dup": dup, "replaces": replaces, "names": {r["id"]: r["name"] for r in rows},
             "group": {i: sizes[find(i)] for i in parent}}
 
 
@@ -1021,9 +1046,9 @@ def _fix_query(query):
     return {"query": new, "kind": "both" if used_layout and used_typo else ("layout" if used_layout else "typo")}
 
 
-def search(query, limit=20, per_doc=3, folder=None, fix=True, old=False):
+def search(query, limit=20, per_doc=3, folder=None, fix=True, old=False, allowed_doc=None):
     """поиск; если в запросе есть слова, которых нет в индексе, пробует исправить опечатку или раскладку"""
-    res = _search_core(query, limit, per_doc, folder, old)
+    res = _search_core(query, limit, per_doc, folder, old, allowed_doc)
     q = (query or "").strip()
     if fix and q:
         try:
@@ -1031,7 +1056,7 @@ def search(query, limit=20, per_doc=3, folder=None, fix=True, old=False):
         except Exception:  # исправление - только подсказка, на поиск оно влиять не должно
             fx = None
         if fx:
-            res2 = _search_core(fx["query"], limit, per_doc, folder, old)
+            res2 = _search_core(fx["query"], limit, per_doc, folder, old, allowed_doc)
             if _clearly_better(res, res2):
                 res2["corrected"] = {"query": fx["query"], "original": q, "kind": fx["kind"]}
                 return res2
@@ -1050,7 +1075,8 @@ def _clearly_better(orig, fixed):
     return fixed["results"][0]["score"] >= orig["results"][0]["score"] + 2.0
 
 
-def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, allowed_doc=None, accept=None):
+def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, allowed_doc=None, accept=None,
+                 literal=None):
     query = (query or "").strip()
     if not query and not accept:
         return {"query": query, "total": 0, "results": []}
@@ -1069,15 +1095,29 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, all
 
         if allowed_doc:
             docs = {k:v for k,v in docs.items() if allowed_doc(v)}
+        filtered = bool(allowed_doc or accept or allowed is not None)
+        if filtered and not docs:
+            return {"query": query, "total": 0, "results": [], "folders": []}
+        # Apply metadata and text conditions before limiting the candidate set.
+        # A single long document must not consume the entire filtered window.
+        collected = {}
+        def saturated():
+            return len(collected) >= limit or (len(collected) == len(docs)
+                                                and all(v >= per_doc * 3 for v in collected.values()))
 
         def add(row, kind, score, terms_for_snippet):
             if row["id"] in seen or row["doc_id"] not in docs:
                 return
-            if accept and not accept(row,docs[row["doc_id"]]):
+            if filtered and collected.get(row["doc_id"], 0) >= per_doc * 3:
+                return
+            if accept and not accept(row,docs[row["doc_id"]],kind):
                 return
             seen.add(row["id"])
             d = docs[row["doc_id"]]
-            if row["kind"] == "table" and row["data"]:
+            collected[d["id"]] = collected.get(d["id"], 0) + 1
+            if literal and kind == "text":
+                snippet = literal.snippet(row["text"])
+            elif row["kind"] == "table" and row["data"]:
                 snippet = _table_snippet(json.loads(row["data"]), terms_for_snippet)
             else:
                 snippet = _snippet(row["text"], terms_for_snippet)
@@ -1086,7 +1126,8 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, all
                 from openpyxl.utils import get_column_letter
                 cells = json.loads(row["data"])
                 words = [x[1] for x in terms_for_snippet]
-                col,v,f = max(cells,key=lambda x: sum(any(matches(t,w) for t in stems(x[1]+" "+x[2])) for w in words))
+                col,v,f = max(cells,key=lambda x: (bool(literal and literal(x[1]+" "+x[2])),
+                                                    sum(any(matches(t,w) for t in stems(x[1]+" "+x[2])) for w in words)))
                 location = dict(row=int(row["section"]),col=col,address=get_column_letter(col)+row["section"])
                 header = con.execute("SELECT data,section FROM chunks WHERE doc_id=? AND page=? ORDER BY cast(section AS integer) LIMIT 1",
                                      (row["doc_id"],row["page"])).fetchone()
@@ -1094,7 +1135,8 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, all
                 pos = next(i for i,cell in enumerate(cells) if cell[0]==col)
                 context = " · ".join(((names.get(i,"")[:48]+": ") if names.get(i) else "")+(x or formula)[:96]
                                      for i,x,formula in cells[max(0,pos-1):pos+2] if i!=col)
-                snippet = _snippet((v+" "+f).strip() or row["text"],terms_for_snippet)
+                value = (v+" "+f).strip() or row["text"]
+                snippet = literal.snippet(value) if literal and kind == "text" else _snippet(value, terms_for_snippet)
                 if names.get(col):
                     snippet = html.escape(names[col][:64])+": "+snippet
                 if context:
@@ -1113,8 +1155,8 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, all
         if accept and not terms:
             for d in docs.values():
                 for row in con.execute("SELECT * FROM chunks WHERE doc_id=? ORDER BY seq",(d['id'],)):
-                    if accept(row,d):
-                        add(row,'text',1,[])
+                    add(row,'text',1,[])
+                    if d['id'] in collected:
                         break
                 if len(results)>=limit:
                     break
@@ -1122,10 +1164,12 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, all
         if SECTION_RE.match(query):
             num = query.rstrip(".")
             rows = con.execute(
-                "SELECT * FROM chunks WHERE kind!='grid' AND (section = ? OR section LIKE ?) ORDER BY (section = ?) DESC, seq LIMIT 40",
-                (num, num + ".%", num)).fetchall()
+                "SELECT * FROM chunks WHERE kind!='grid' AND (section = ? OR section LIKE ?) ORDER BY (section = ?) DESC, seq LIMIT ?",
+                (num, num + ".%", num, -1 if filtered else 40))
             for r in rows:
                 add(r, "section", 100 - len(r["section"]), [])
+                if filtered and saturated():
+                    break
 
         if terms and not SECTION_RE.match(query):
             q_stems = [s for _w, s in terms]
@@ -1137,8 +1181,12 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, all
                     first = con.execute("SELECT * FROM chunks WHERE doc_id=? ORDER BY seq LIMIT 1", (d["id"],)).fetchone()
                     if first is not None:
                         add(first, "name", 7, [])
-                    elif not accept and ("doc:" + d["id"]) not in seen:  # скан без текста: блоков нет, ищем по названию
+                    else:  # скан без текста: блоков нет, проверяем название и условия
+                        blank = {"text": "", "source": "empty", "edited": False, "kind": "text"}
+                        if accept and not accept(blank, d, "name"):
+                            continue
                         seen.add("doc:" + d["id"])
+                        collected[d["id"]] = 1
                         results.append({
                             "chunk_id": None, "doc_id": d["id"], "doc_name": d["name"], "folder": d["folder"],
                             "folder_path": folder_path(d["folder"], fmap), "section": "", "parent": "", "title": "",
@@ -1148,20 +1196,26 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, all
                             "superseded": bool(d.get("superseded_by")), "term": term_state(d),
                         })
 
+            # Limit SQLite's sort to documents in a small folder or tag selection.
+            # Larger selections are still checked in add() without exceeding SQLite's bind limit.
+            candidates = tuple(docs) if filtered and len(docs) <= 500 else ()
+            restrict = ("AND c.doc_id IN (" + ",".join("?" for _ in candidates) + ") ") if candidates else ""
             # полнотекст: сначала все слова (AND), потом любое (OR)
             for op in ("AND", "OR"):
-                if len(results) >= limit * 2 or (op == "OR" and len(terms) == 1):
+                if (saturated() if filtered else len(results) >= limit * 2) or (op == "OR" and len(terms) == 1):
                     break
                 try:
                     rows = con.execute(
                         "SELECT c.*, bm25(chunks_fts, 1.0, 3.0) AS rank FROM chunks_fts "
-                        "JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ? "
-                        "ORDER BY rank LIMIT ?", (_match_expr(terms, op), -1 if accept else 120))
+                        "JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ? " + restrict +
+                        "ORDER BY rank LIMIT ?", (_match_expr(terms, op), *candidates, -1 if filtered else 120))
                 except sqlite3.OperationalError:
                     rows = []
                 for r in rows:
-                    if accept and len(results)>=limit*3:
+                    if filtered and saturated():
                         break
+                    if r["doc_id"] not in docs or r["id"] in seen or (filtered and collected.get(r["doc_id"], 0) >= per_doc*3):
+                        continue
                     n = len(r["text"])
                     # короткие заголовки без текста не должны обгонять сам пункт
                     length = min(n, 300) / 300 * 2 - (1.5 if n < 60 else 0)
@@ -1181,9 +1235,11 @@ def _search_core(query, limit=20, per_doc=3, folder=None, include_old=False, all
 
     # папки по названию
     folders = []
-    if terms and not SECTION_RE.match(query):
+    if terms and not SECTION_RE.match(query) and not allowed_doc and not accept:
         q_stems = [s for _w, s in terms]
         for f in frows:
+            if allowed is not None and f["id"] not in allowed:
+                continue
             if f["system"] and f["id"] == INBOX and not any(matches(s, q) for s in stems(f["name"]) for q in q_stems):
                 continue
             ns = stems(f["name"])
@@ -1359,7 +1415,27 @@ def st_retag_folder(old, new):
         con.execute("UPDATE docs SET folder=? WHERE folder=?", (new, old))
 
 
+def _backup_before_switch(con):
+    backup = str(DB_PATH) + ".before-switch-" + str(time.time_ns()) + ".bak"
+    with open(backup, "xb", opener=lambda p, f: os.open(p, f, 0o600)):
+        pass
+    dst = sqlite3.connect(backup)
+    try:
+        con.backup(dst)
+        if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise RuntimeError("Ошибка проверки резервной копии")
+    finally:
+        dst.close()
+
+
 def reset_all():
     with _lock, connect() as con:
+        if (con.execute("SELECT 1 FROM docs LIMIT 1").fetchone()
+                or con.execute("SELECT 1 FROM hb_edits LIMIT 1").fetchone()
+                or con.execute("SELECT 1 FROM meta WHERE key='trash:used'").fetchone()):
+            _backup_before_switch(con)
+        import trash11
+        trash11.reset(con)
+        con.execute("DELETE FROM hb_labels")
         for t in ("chunks_fts", "chunks", "pages", "docs", "folders", "meta", "hb_jobs", "hb_links", "hb_sheets", "hb_edits"):
             con.execute(f"DELETE FROM {t}")

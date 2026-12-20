@@ -1,0 +1,113 @@
+/* Просмотрщику хватает двух полос управления и на компактном мониторе. */
+.hb-reader-full .desk { display:none }
+.hb-reader-full #viewerHost .viewer { top:0 }
+#viewerHost .v-top { gap:6px 9px; padding:7px 14px }
+#viewerHost .v-top .v-title { flex-basis:150px }
+#viewerHost .v-find input { width:clamp(115px,13vw,240px) }
+#viewerHost .v-top .btn-sm { padding-inline:8px }
+#viewerHost .v11-document { flex-wrap:nowrap; position:relative; z-index:8 }
+#viewerHost .v11-document .v-find { flex:0 1 clamp(246px,28vw,420px); min-width:0; max-width:none }
+#viewerHost .v11-document .v-find input { flex:1;min-width:0;text-overflow:ellipsis }
+.v11-document .v-count { min-width:0; max-width:110px; line-height:1.15; white-space:normal; text-wrap:balance }
+.v11-document .v-count:empty { display:none }
+.v11-document .v-pager,.v11-end { flex:none; white-space:nowrap }
+.v11-end { display:flex; align-items:center; gap:inherit }
+.read-only .v11-end:not(.has-editions) .v11-menu { display:none }
+.v11-menu { position:relative }
+.v11-menu > button { gap:4px }
+.v11-menu > button:focus-visible { outline:2px solid var(--accent);outline-offset:2px }
+.v11-menu > button svg { width:14px;height:14px }
+.v11-menu > button[aria-expanded=true] { background:var(--accent-soft);color:var(--accent);border-color:var(--accent) }
+.v11-menu > button[aria-expanded=true] svg { transform:rotate(180deg) }
+.v11-list { position:absolute; right:0; top:calc(100% + 6px); width:min(226px,94vw); padding:5px;
+  max-height:60vh; overflow:auto; background:var(--surface); color:var(--fg); border:1px solid var(--border);
+  border-radius:10px; box-shadow:var(--shadow) }
+.v11-list .btn { display:flex; width:100%; height:auto; min-height:34px; text-align:left; text-decoration:none;
+  font:500 13px/1.3 var(--font-body); white-space:normal; color:inherit; border:none; padding-block:6px }
+.v11-list .btn:is(:hover,:focus-visible) { color:var(--accent);background:var(--accent-soft) }
+.v11-list .btn:focus-visible { outline:2px solid var(--accent);outline-offset:-2px }
+@media(max-width:1024px) {
+  #viewerHost .v11-document { gap:5px; padding-inline:8px }
+  .v11-document .v-pager { gap:0; font-size:12px }
+  .v11-document .icon-btn { width:26px }
+  #viewerHost .v11-document .v-find { flex:0 0 min(36vw,310px); gap:1px; padding-inline:7px 2px }
+  #viewerHost .v11-document .btn-sm { padding-inline:7px }
+}
+@media(max-width:760px) {
+  #viewerHost .v11-document { flex-wrap:wrap }
+  #viewerHost .v11-document .v-title { flex:1 1 40px }
+  #viewerHost .v11-document .v-find { order:1;flex:1 1 calc(100% - 170px) }
+  .v11-document .v-pager { order:2 }
+  #viewerHost .v11-document .v-count { font-size:11px; max-width:78px }
+}
+@media(max-width:430px) {
+  #vDownloadList { left:0;right:auto }
+  .v11-end { margin-left:auto }
+  #viewerHost .v11-document .v-title { flex-basis:100% }
+}
+@media(max-width:345px) {
+  #viewerHost .v11-document .v-find { flex-basis:100% }
+  .v11-document .v-pager { margin:auto }
+}
+#viewerHost .v-pane-head { padding:6px 14px; white-space:nowrap }
+#viewerHost .v-pane-head span { overflow:hidden; text-overflow:ellipsis }
+.read-only #viewerHost .v-parse .v-pane-head span { display:none }
+.v11-bar,.v11-group,.v11-quick header,.v11-quick footer { display:flex; align-items:center }
+.v11-bar { gap:8px; flex:none; padding:4px 14px; background:var(--surface); border-bottom:1px solid var(--border); overflow-x:auto; scrollbar-width:thin }
+.v11-group { gap:1px; border-radius:8px; background:var(--surface-2); padding:2px }
+.v11-bar button,.v11-quick button:not(.btn-primary) { display:inline-flex; align-items:center; justify-content:center; gap:6px; font:500 13px/1.2 var(--font-body); white-space:nowrap; color:var(--fg); padding:5px 10px; min-height:27px; border:0; border-radius:6px; background:transparent }
+.v11-bar button:hover:not(:disabled),.v11-quick button:not(.btn-primary):hover:not(:disabled) { color:var(--accent); background:var(--accent-soft) }
+.v11-bar button[aria-pressed=true] { color:var(--accent); background:var(--accent-soft) }
+.v11-group button[aria-pressed=true] { background:var(--surface); box-shadow:0 1px 3px #14285e21 }
+.v11-bar button:disabled,.v11-quick button:disabled { opacity:.4;cursor:default }
+.v11-bar #vZoomIn,.v11-bar #vZoomOut,.v11-quick button:not(.btn-primary) { font-size:18px; padding:2px 9px }
+.v11-bar #vZoomReset { min-width:62px; font-variant-numeric:tabular-nums }
+.v11-bar #vNote { margin-left:auto }
+.v11-bar #vFull,.v11-bar #vRotate { padding-inline:7px }
+#viewerHost .v-body { position:relative; grid-template-columns:var(--reader-split) minmax(0,1fr);grid-template-rows:minmax(0,1fr);container-type:inline-size }
+#viewerHost .v-body:not([data-pane=both]) { grid-template-columns:minmax(0,1fr) }
+.v11-divider { position:absolute; left:var(--reader-guide,var(--reader-split)); top:0; bottom:0; width:12px; transform:translateX(-50%);cursor:col-resize; touch-action:none;user-select:none;z-index:6;display:grid;place-items:center }
+.v11-divider::before,.v11-divider::after { content:"";position:absolute;background:var(--border) }
+.v11-divider::before { height:100%;width:2px }
+.v11-divider::after { height:44px;width:5px;background:var(--fg-faint);border-radius:6px;box-shadow:0 0 0 2px var(--surface) }
+.v11-divider:is(:hover,:focus-visible,.dragging)::before,.v11-divider:is(:hover,:focus-visible,.dragging)::after { background:var(--accent) }
+.v-body:not([data-pane=both]) .v11-divider { display:none }
+/* Скрытая панель сохраняет измеримую высоту и координаты синхронной прокрутки. */
+.v-body[data-pane=source] .v-parse,.v-body[data-pane=text] .v-pagepane { position:absolute;inset:0;visibility:hidden;pointer-events:none }
+#viewerHost .v-scroll { scrollbar-gutter:stable }
+#viewerHost #vPageScroll { overflow-anchor:none }
+#viewerHost .pages { width:calc(min(100%, 1000px) * var(--reader-zoom,1)); margin-inline:auto }
+#viewerHost .pg { max-width:none }
+#viewerHost #vPageScroll .pg { overflow:hidden }
+#viewerHost #vPageScroll .pg > img { position:absolute; left:50%;top:50%;width:calc(100% * var(--reader-ratio,1));height:calc(100% / var(--reader-ratio,1));transform:translate(-50%,-50%) rotate(var(--reader-rotation,0deg)) }
+#viewerHost .v11-flow #vParse .pages { width:min(100%,1000px) }
+#viewerHost .v11-flow #vParse .sheet { padding:28px clamp(22px,4%,50px); font-size:calc(18px * var(--reader-zoom,1)); line-height:1.5 }
+#viewerHost .v11-flow .blk { margin-block:4px }
+#viewerHost .v11-flow .ln { white-space:normal;line-height:1.45 }
+#viewerHost .v11-flow .tbl { font-size:.9em; line-height:1.3 }
+#viewerHost .v11-flow .tbl.ruled { table-layout:auto }
+#viewerHost .gridView table { zoom:var(--reader-zoom,1) }
+.v11-quick { padding:0; border:1px solid var(--border); background:var(--surface); color:var(--fg); box-shadow:var(--shadow); width:min(960px,94vw);max-width:none;height:90vh;max-height:96vh;border-radius:14px }
+.v11-quick[open] { display:flex;flex-direction:column }
+.v11-quick::backdrop { background:#101a325c }
+.v11-quick header,.v11-quick footer { padding:8px 16px; gap:8px;flex:none }
+.v11-quick header b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.v11-quick header button,.v11-quick footer .btn-primary { margin-left:auto }
+.v11-quick .v11-paper { padding:12px 16px; overflow:auto;flex:1;background:var(--surface-3) }
+.v11-quick .v11-paper img { display:block; max-width:100%; height:100%;margin:auto; object-fit:contain }
+.v11-quick table { border-collapse:collapse; font-size:13px;margin-top:10px;background:var(--surface) }
+.v11-quick :is(th,td) { padding:6px 12px;min-width:125px;border:1px solid var(--border);text-align:left;overflow-wrap:anywhere }
+.v11-quick th { position:sticky;top:0;min-width:38px;text-align:center;background:var(--surface-2) }
+.v11-quick tr:not(:first-child) th { left:0;top:auto }
+@media(max-width:760px) {
+  #viewerHost .v-body[data-pane=both] { grid-template-columns:minmax(0,1fr);grid-template-rows:var(--reader-split) minmax(0,1fr) }
+  .v11-divider { top:var(--reader-guide,var(--reader-split));left:0; right:0; width:100%; height:12px;transform:translateY(-50%);cursor:row-resize }
+  .v11-divider::before { height:2px;width:100% }
+  .v11-divider::after { height:5px;width:44px }
+  #viewerHost .v-top { padding:4px 8px;gap:4px }
+  #viewerHost .v-pane-head { font-size:11px; padding:4px 9px }
+  #viewerHost .v-find { flex:1;min-width:225px }
+  #viewerHost .v-find input { min-width:0;flex:1 }
+  .v11-bar { padding-inline:8px }
+  .v11-quick footer { padding-inline:5px;gap:4px;font-size:12px }
+}

@@ -24,10 +24,12 @@ class Workspace(unittest.TestCase):
             old=getattr(obj,key)
             self.addCleanup(setattr,obj,key,old)
             setattr(obj,key,True if key=='_booted' else str(self.root/key))
+        hb.UPLOAD_DIR = str(self.root)
         db.init_db()
         db.seed_folders(hb.classify.FOLDER_TREE)
         self.enterContext(patch.object(hb.storage,'configured',return_value=True))
         self.client=hb.app.test_client()
+        self.client.environ_base["HTTP_X_HANDBOOK_REQUEST"] = "1"
 
     def add(self,key,name,raw=b'test'):
         path=self.root/name

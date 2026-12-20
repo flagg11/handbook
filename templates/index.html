@@ -6,6 +6,11 @@
 <title>{{ app_name }}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/library11.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/files11.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/filter11.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/viewer11.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/print.css') }}">
 </head>
 <body>
 <div class="shell">
@@ -21,6 +26,13 @@
       <div class="search-results" id="searchResults" hidden></div>
     </div>
     <div class="topbar-right">
+      <button class="btn btn-ghost btn-sm" type="button" id="hbPrintSet" hidden title="Открыть комплект печати">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM16 11.5h2"/></svg>
+        <span>Комплект</span><b id="hbPrintCount">0</b>
+      </button>
+      <button class="icon-btn" type="button" id="compact11" title="Компактный режим" aria-label="Компактный режим" aria-pressed="false">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 5h18M3 10h18M3 15h18M3 20h18"/></svg>
+      </button>
       <button class="icon-btn" id="settingsBtn" type="button" title="Настройки" aria-label="Настройки">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.5v2.2M12 18.3v2.2M20.5 12h-2.2M5.7 12H3.5M18 6l-1.6 1.6M7.6 16.4L6 18M18 18l-1.6-1.6M7.6 7.6L6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       </button>
@@ -30,6 +42,10 @@
   <div class="body-row">
     <aside class="sidebar">
       <nav class="folder-list" id="folderList"></nav>
+      <div class="hb11-side">
+        <button id="myNotes" type="button"><svg viewBox="0 0 24 24"><path d="M5 3h14v13l-5 5H5zM14 21v-5h5M8 8h8M8 12h5"/></svg>Мои заметки</button>
+        <button id="bin11" type="button"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 3h6M6 6l1 15h10l1-15M10 10v7M14 10v7"/></svg>Корзина</button>
+      </div>
       <div class="storage-note">
         <div class="storage-bar"><div class="storage-fill" id="stFill" style="width:0%"></div></div>
         <div class="storage-text" id="stText"></div>
@@ -41,11 +57,6 @@
       <div class="page-head">
         <h1 class="page-title" id="pageTitle"></h1>
         <div class="toolbar-actions">
-          <label class="switch" title="Загруженные файлы раскладываются по папкам по содержанию текста, а не по названию">
-            <input type="checkbox" id="autoSort"> Автосортировка по содержанию
-          </label>
-          <button class="btn btn-ghost" id="sortInboxBtn" hidden>Распределить входящие</button>
-          <button class="btn btn-ghost" id="reparseAllBtn" title="Распознать заново все файлы в этой папке и во вложенных">Перераспознать</button>
           <button class="btn btn-ghost" id="newFolderBtn">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3.5 7.2c0-1.5 1.2-2.7 2.7-2.7h3.6c.6 0 1.1.2 1.5.6l1.2 1.1h5.3c1.5 0 2.7 1.2 2.7 2.7v7.4c0 1.5-1.2 2.7-2.7 2.7H6.2c-1.5 0-2.7-1.2-2.7-2.7V7.2z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 11v4.5M9.7 13.2h4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
             Новая папка
@@ -57,7 +68,10 @@
           <input type="file" id="fileInput" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,.xlsx,.csv,.txt" multiple hidden>
         </div>
       </div>
-      <div class="toolbar-info" id="toolbarInfo"></div>
+      <div class="toolbar-info" id="toolbarInfo">
+        <div id="diskAlert" class="hb11-alert" role="alert" hidden>На диске мало места. Перед загрузкой освободите место.</div>
+        <div id="queueStatus" role="status" hidden></div>
+      </div>
       <div class="file-table" id="fileTable">
         <div class="file-row file-row--head">
           <div class="col-name">Название</div><div class="col-type">Статус</div>
@@ -72,9 +86,15 @@
 
 <div id="viewerHost"></div>
 <div id="dialogHost"></div>
+<div id="undo11" role="status" hidden></div>
 <div class="toast" id="toast" hidden></div>
 
 <script src="{{ url_for('static', filename='js/workspace.js') }}"></script>
+<script src="{{ url_for('static', filename='js/library11.js') }}"></script>
+<script src="{{ url_for('static', filename='js/files11.js') }}"></script>
+<script src="{{ url_for('static', filename='js/filter11.js') }}"></script>
+<script src="{{ url_for('static', filename='js/viewer11.js') }}"></script>
+<script src="{{ url_for('static', filename='js/print.js') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

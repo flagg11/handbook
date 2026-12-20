@@ -27,6 +27,7 @@ const store = {
 
 async function api(method, url, body, signal) {
   const opt = { method, signal, headers: {} };
+  if (method !== 'GET') opt.headers['X-Handbook-Request'] = '1';
   if (body instanceof FormData) opt.body = body;
   else if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   const res = await fetch(url, opt);
@@ -112,7 +113,11 @@ function dialog({ title, bodyHtml = '', ok = 'Готово', cancel = 'Отме�
       <div class="dlg-foot"><button class="btn btn-ghost" data-x="cancel">${esc(cancel)}</button>
       <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-x="ok">${esc(ok)}</button></div>`;
     ov.appendChild(dlg); host.appendChild(ov);
-    const done = (v) => { document.removeEventListener('keydown', onKey, true); ov.remove(); resolve(v); };
+    const done = (v) => {
+      if (v === null && (busy || (dlg.dataset.dirty && !confirm('Закрыть без сохранения изменений?')))) return;
+      document.removeEventListener('keydown', onKey, true); ov.remove(); resolve(v);
+    };
+    dlg.addEventListener('input',()=>{dlg.dataset.dirty='1';});
     let busy = false;
     const submit = async () => {
       if (busy) return;
@@ -208,7 +213,7 @@ async function refresh({ quiet = false } = {}) {
 }
 
 function schedulePoll() {
-  if (state.docs.some(isBusy) && !state.pollTimer) {
+  if (!state.cfg.read_only && state.docs.some(isBusy) && !state.pollTimer) {
     state.pollTimer = setInterval(async () => {
       try { await refresh(); } catch { /* сервер перезапускается */ }
       if (!state.docs.some(isBusy)) { clearInterval(state.pollTimer); state.pollTimer = null; }
@@ -217,7 +222,7 @@ function schedulePoll() {
 }
 
 /* ---- отрисовка ---- */
-function render() { renderSidebar(); renderMain(); }
+function render() { renderSidebar(); renderMain(); files11.afterRender(); }
 
 function renderSidebar() {
   const box = $('#folderList');
@@ -227,7 +232,7 @@ function renderSidebar() {
     const open = state.expanded.has(f.id);
     const d = el('div', { class: 'folder-item' + (state.cur === f.id ? ' active' : ''), 'data-id': f.id });
     d.style.paddingLeft = (4 + depth * 16) + 'px';
-    if (!f.system) d.draggable = true;
+    if (!f.system && !state.cfg.read_only) d.draggable = true;
     const attn = f.id === INBOX && f.total > 0;
     d.innerHTML = `<span class="fi-toggle ${open ? 'open' : ''}" ${kids.length ? '' : 'style="visibility:hidden"'}>${ICON.chev}</span>
       <span class="fi-icon">${f.id === INBOX ? ICON.inbox : ICON.folder}</span><span class="fi-name">${esc(f.name)}</span>
@@ -246,6 +251,7 @@ function renderSidebar() {
   for (const f of childrenOf(null).filter((x) => x.id !== INBOX)) row(f, 0);
   const inbox = state.folders.find((f) => f.id === INBOX);
   if (inbox) { box.appendChild(el('div', { class: 'folder-sep' })); row(inbox, 0); }
+  files11.afterSidebar();
 }
 
 function toggleExpand(id) {
@@ -264,6 +270,80 @@ function navigate(id) {
   render();
 }
 
+async function distributeInbox() {
+    try { const r = await api('POST', '/api/autosort/inbox'); await refresh({ quiet: true }); toast(`Распределено: ${r.moved}, осталось во «Входящих»: ${r.left}`); }
+    catch (e) { toast(e.message, true); }
+}
+
+function createFolderActions() {
+  const host=el('div',{class:'folder-actions'});
+  const trigger=el('button',{class:'btn btn-ghost',type:'button',id:'folderMore',
+    'aria-expanded':'false','aria-controls':'folderMenu','aria-haspopup':'menu',
+    title:'Другие действия с папкой'}, 'Ещё '+ICON.down);
+  const menu=el('div',{id:'folderMenu',role:'menu','aria-label':'Действия с папкой',hidden:''});
+  host.append(trigger,menu);
+  const toolbar=$('.toolbar-actions');
+  // A running server can still serve the old cached shell after a static update.
+  toolbar.querySelectorAll('.switch,#sortInboxBtn,#reparseAllBtn').forEach(n=>n.remove());
+  toolbar.prepend(host);
+  let folder=null;
+  const available=()=>$$('button:not([hidden])',menu);
+  function close(restore=false) {
+    if(menu.hidden)return;
+    menu.hidden=true;
+    trigger.setAttribute('aria-expanded','false');
+    if(restore)trigger.focus({preventScroll:true});
+  }
+  function show(last=false) {
+    menu.hidden=false;
+    menu.style.left='0px';
+    const r=menu.getBoundingClientRect();
+    menu.style.left=Math.min(0,innerWidth-8-r.right)+'px';
+    menu.style.maxHeight=Math.max(80,innerHeight-10-r.top)+'px';
+    trigger.setAttribute('aria-expanded','true');
+    const list=available();
+    list[last?list.length-1:0]?.focus({preventScroll:true});
+  }
+  function action(id,label,icon,fn) {
+    const b=el('button',{type:'button',role:'menuitem',id},icon);
+    b.append(label);
+    b.onclick=()=>{close(true);Promise.resolve().then(fn).catch(e=>toast(e.message,true));};
+    menu.append(b);
+    return b;
+  }
+  const sort=action('sortInboxBtn','Распределить входящие',ICON.move,distributeInbox);
+  const reparse=action('reparseAllBtn','Перераспознать файлы',ICON.redo,
+    ()=>reparseFolder(folder?.id||null,folder?.name));
+  const rename=action('renameFolderBtn','Переименовать папку',ICON.edit,()=>renameFolder(folder));
+  const remove=action('deleteFolderBtn','Удалить папку',ICON.trash,()=>deleteFolder(folder));
+  trigger.onclick=()=>menu.hidden?show():close();
+  host.onkeydown=e=>{
+    if(e.key==='Escape'){e.preventDefault();close(true);return;}
+    if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
+    e.preventDefault();
+    if(menu.hidden)return show(e.key==='ArrowUp'||e.key==='End');
+    const items=available(), i=items.indexOf(document.activeElement);
+    const index=e.key==='Home'?0:e.key==='End'?items.length-1:(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length;
+    items[index]?.focus();
+  };
+  host.addEventListener('focusout',e=>{if(!host.contains(e.relatedTarget))close();});
+  document.addEventListener('pointerdown',e=>{if(!host.contains(e.target))close();},true);
+  window.addEventListener('resize',()=>close());
+  function update(cur) {
+    if(folder?.id!==cur?.id)close();
+    folder=cur;
+    sort.hidden=cur?.id!==INBOX || !docsIn(INBOX).some(d=>d.status==='indexed');
+    reparse.hidden=!docsUnder(cur?.id).some(d=>d.status!=='processing');
+    reparse.title=cur?'Включая вложенные папки':'Во всём хранилище';
+    rename.hidden=remove.hidden=!cur || !!cur.system;
+    host.hidden=state.cfg.read_only || !available().length;
+    if(host.hidden || document.activeElement?.hidden)close();
+  }
+  host.hidden=true;
+  return {update};
+}
+const folderActions=createFolderActions();
+
 function renderMain() {
   const cur = state.cur === ROOT ? null : state.folders.find((f) => f.id === state.cur);
   const bc = $('#breadcrumb'); bc.innerHTML = '';
@@ -273,25 +353,19 @@ function renderMain() {
     if (i === crumbs.length - 1) bc.appendChild(el('span', { class: 'cur', text: c.name }));
     else { const b = el('button', { type: 'button', text: c.name }); b.onclick = () => navigate(c.id); bc.appendChild(b); }
   });
-  const title = $('#pageTitle'); title.textContent = cur ? cur.name : 'Все файлы';
-  if (cur && !cur.system) {
-    const r = el('button', { class: 'icon-btn', type: 'button', title: 'Переименовать папку' }, ICON.edit);
-    r.onclick = () => renameFolder(cur);
-    const d = el('button', { class: 'icon-btn', type: 'button', title: 'Удалить папку' }, ICON.trash);
-    d.onclick = () => deleteFolder(cur);
-    title.append(' ', r, d);
-  }
-  $('#sortInboxBtn').hidden = state.cur !== INBOX || !docsIn(INBOX).some((d) => d.status === 'indexed');
+  const title = $('#pageTitle');
+  title.title = title.textContent = cur ? cur.name : 'Все файлы';
+  folderActions.update(cur);
 
   const att = !!state.attention;
-  const subs = att ? [] : childrenOf(state.cur === ROOT ? null : state.cur);
-  const docs = att ? state.docs.filter(needsAttention) : (state.cur === ROOT ? [] : docsIn(state.cur));
-  const pending = state.docs.filter((d) => d.status === 'processing').length;
+  let subs = att ? [] : childrenOf(state.cur === ROOT ? null : state.cur);
+  let docs = att ? state.docs.filter(needsAttention) : (state.cur === ROOT ? [] : docsIn(state.cur));
+  ({subs, docs} = filter11.list(subs, docs, att));
   const review = state.docs.filter((d) => d.needs_review).length;
-  const info = $('#toolbarInfo');
-  info.innerHTML = '';
+  const info = $('#toolbarInfo'), queue = $('#queueStatus'), warning = $('#diskAlert');
+  info.replaceChildren();
   info.append(`Папок: ${subs.length} · файлов: ${docs.length}`);
-  if (pending) info.appendChild(el('span', { class: 'chip chip-ocr' }, `<span class="spinner"></span> обрабатывается: ${pending}`));
+  info.append(queue, warning);
   if (review) info.appendChild(el('span', { class: 'chip chip-warn', title: 'Файлы, которые автосортировка не смогла уверенно определить' }, `требуют проверки: ${review}`));
   const nAtt = state.docs.filter(needsAttention).length;
   if (nAtt || att) {
@@ -303,7 +377,7 @@ function renderMain() {
 
   const rows = $('#fileRows'); rows.innerHTML = '';
   if (!subs.length && !docs.length) {
-    rows.appendChild(el('div', { class: 'empty' }, att ? '<b>Нет файлов со сроками, требующими внимания</b>' : state.cur === ROOT ? '<b>Здесь пока пусто</b>Перетащите PDF в окно или нажмите «Загрузить».' :
+    rows.appendChild(el('div', { class: 'empty' }, filter11.hasFilters() ? '<b>Нет файлов по заданным условиям</b>Измените фильтры поиска.' : att ? '<b>Нет файлов со сроками, требующими внимания</b>' : state.cur === ROOT ? '<b>Здесь пока пусто</b>Перетащите PDF в окно или нажмите «Загрузить».' :
       '<b>Папка пуста</b>Перетащите сюда файлы или нажмите «Загрузить».'));
     return;
   }
@@ -313,7 +387,7 @@ function renderMain() {
 
 function folderRow(f) {
   const r = el('div', { class: 'file-row', 'data-id': f.id });
-  if (!f.system) r.draggable = true;
+  if (!f.system && !state.cfg.read_only) r.draggable = true;
   r.innerHTML = `<div class="col-name"><span class="fr-icon">${f.id === INBOX ? ICON.inbox : ICON.folder}</span>
     <div class="fr-text"><div class="fr-name">${esc(f.name)}</div></div></div>
     <div class="col-type">Папка</div><div class="col-size">${f.total} ${plural(f.total, 'файл', 'файла', 'файлов')}</div><div class="col-date"></div>
@@ -353,7 +427,7 @@ function termChips(x) {
 const needsAttention = (d) => !d.superseded_by && !!d.term && (['expired', 'soon'].includes(d.term.valid_state) || ['overdue', 'soon'].includes(d.term.review_state));
 
 function docRow(d) {
-  const r = el('div', { class: 'file-row' + (d.superseded_by ? ' is-old' : ''), 'data-doc': d.id, draggable: 'true' });
+  const r = el('div', { class: 'file-row' + (d.superseded_by ? ' is-old' : ''), 'data-doc': d.id, draggable: String(!state.cfg.read_only) });
   const chips = [];
   if (['xlsx','csv','txt'].includes(d.kind)) chips.push('<span class="chip chip-ok">'+esc(d.kind.toUpperCase())+'</span>');
   if (d.kind === 'docx') chips.push('<span class="chip" title="Документ Word: читается через преобразование в страницы">Word</span>');
@@ -427,25 +501,32 @@ async function renameFolder(f) {
   let done = false;
   const name = await askText('Переименовать папку', f.name, '', async (n) => { if (n !== f.name) { await api('PATCH', `/api/folders/${f.id}`, { name: n }); done = true; } });
   if (!name || !done) return;
-  await refresh({ quiet: true }); toast('Папка переименована');
+  await refresh({ quiet: true }); library11.undo('Папка переименована',()=>api('PATCH','/api/folders/'+f.id,{name:f.name}));
 }
 async function moveFolder(id, parent) {
-  try { await api('PATCH', `/api/folders/${id}`, { parent }); if (parent) state.expanded.add(parent); await refresh({ quiet: true }); toast('Папка перемещена'); }
+  const from = state.folders.find(f=>f.id===id)?.parent || null;
+  try {
+    await api('PATCH', `/api/folders/${id}`, { parent });
+    if (parent) state.expanded.add(parent);
+    await refresh({quiet:true});
+    library11.undo('Папка перемещена',()=>api('PATCH','/api/folders/'+id,{parent:from}));
+  }
   catch (e) { toast(e.message, true); }
 }
 async function deleteFolder(f) {
   const total = f.total;
   const ok = await dialog({
     title: `Удалить папку «${f.name}»?`, ok: 'Удалить', danger: true,
-    bodyHtml: total ? `Вместе с папкой будут безвозвратно удалены вложенные папки и файлы: ${total} ${plural(total, 'файл', 'файла', 'файлов')}.` : 'Папка пуста.',
+    bodyHtml: state.cfg.trash ? `Папка со всем содержимым переместится в корзину. Документов в индексе — ${total}.` :
+      total ? `Вместе с папкой будут безвозвратно удалены вложенные папки и файлы: ${total} ${plural(total, 'файл', 'файла', 'файлов')}.` : 'Папка пуста.',
   });
   if (!ok) return;
   try {
     const wasInside = descendantsOf(f.id).has(state.cur);
-    await api('DELETE', `/api/folders/${f.id}`);
+    const result=await api('DELETE', `/api/folders/${f.id}`);
     if (wasInside) state.cur = f.parent || ROOT;
     await refresh({ quiet: true });
-    toast(`Папка «${f.name}» удалена`);
+    library11.deleted(result,`Папка «${f.name}» в корзине`);
   } catch (e) { toast(e.message, true); }
 }
 async function moveDocDialog(d) {
@@ -453,7 +534,12 @@ async function moveDocDialog(d) {
   if (t) moveDoc(d.id, t);
 }
 async function moveDoc(id, folder) {
-  try { await api('PATCH', `/api/docs/${id}`, { folder }); await refresh({ quiet: true }); toast(`Перемещено в «${pathText(folder)}»`); }
+  const from=state.docs.find(d=>d.id===id)?.folder;
+  try {
+    await api('PATCH', `/api/docs/${id}`, { folder });
+    await refresh({quiet:true});
+    library11.undo(`Перемещено в «${pathText(folder)}»`,()=>api('PATCH','/api/docs/'+id,{folder:from}));
+  }
   catch (e) { toast(e.message, true); }
 }
 async function renameDoc(d) {
@@ -462,6 +548,7 @@ async function renameDoc(d) {
   const name = await askText('Переименовать файл', base, '', async (n) => { if (n !== base) { await api('PATCH', `/api/docs/${d.id}`, { name: n }); done = true; } });
   if (!name || !done) return;
   await refresh({ quiet: true });
+  library11.undo('Файл переименован',()=>api('PATCH','/api/docs/'+d.id,{name:d.name}));
 }
 // история редакций: все версии документа, старые первыми; любую можно открыть
 async function openEditions(id) {
@@ -540,15 +627,16 @@ function newEdition(d) {
 }
 
 async function deleteDoc(d) {
-  const ok = await dialog({ title: 'Удалить файл?', ok: 'Удалить', danger: true, bodyHtml: `«${esc(d.name)}» будет безвозвратно удалён вместе с индексом поиска.` });
+  const ok = await dialog({ title: 'Удалить файл?', ok: 'Удалить', danger: true, bodyHtml: state.cfg.trash ? `«${esc(d.name)}» переместится в корзину. Вы сможете восстановить файл вместе с правками.` : `«${esc(d.name)}» будет безвозвратно удалён вместе с индексом поиска.` });
   if (!ok) return;
-  try { await api('DELETE', `/api/upload/${d.id}`); await refresh({ quiet: true }); toast('Файл удалён'); }
+  try { const result=await api('DELETE', `/api/upload/${d.id}`); await refresh({ quiet: true }); library11.deleted(result,'Файл в корзине'); }
   catch (e) { toast(e.message, true); }
 }
 
 /* ---- drag and drop ---- */
 let drag = null;
 function wireFolderDnD(node, f) {
+  if(state.cfg.read_only)return;
   if (!f.system && f.id !== ROOT && node.draggable) {
     node.addEventListener('dragstart', (e) => { drag = { type: 'folder', id: f.id }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', f.name); e.stopPropagation(); });
     node.addEventListener('dragend', () => { drag = null; });
@@ -630,17 +718,20 @@ async function uploadFiles(files, { folder = null } = {}) {
 /* ---- поиск ---- */
 const searchInput = () => $('#searchInput');
 let searchTimer = null, searchSeq = 0, searchItems = [], searchActive = -1;
+let searchAbort = null;
 let searchRaw = null;   // запрос, который просили искать «как написано», без исправления опечаток
+const filter11 = createFilter11({$, el, state, ROOT, store, render, navigate, descendantsOf, api,
+  meta:(d,scope)=>library11.meta(d,scope), hideResults, focusSearch,
+  viewing:()=>!!(V || opening), setActive:setActiveResult});
 
-// переключатель «Показывать заменённые редакции» над выдачей
+function focusSearch() {
+  if (document.activeElement === searchInput()) runSearch();
+  else searchInput().focus({preventScroll:true});
+}
+
 function searchOpts() {
   const box = el('div', { class: 'sr-opts' });
-  const lab = el('label', { class: 'sr-scope' });
-  const cb = el('input', { type: 'checkbox' });
-  cb.checked = store.get('searchOld', false) === true;
-  cb.onchange = () => { store.set('searchOld', cb.checked); searchInput().focus(); if (searchInput().value.trim()) runSearch(); else showHistory(); };
-  lab.appendChild(cb); lab.appendChild(el('span', { text: 'Показывать заменённые редакции' }));
-  box.appendChild(lab);
+  filter11.controls(box);
   return box;
 }
 
@@ -661,7 +752,12 @@ function highlight(text, q) {
   return safe.replace(re, (m) => '<mark>' + m + '</mark>');
 }
 
-function hideResults() { $('#searchResults').hidden = true; searchActive = -1; }
+function hideResults() {
+  clearTimeout(searchTimer);
+  ++searchSeq;
+  searchAbort?.abort();
+  $('#searchResults').hidden = true; searchActive = -1;
+}
 
 /* история поиска, лежит только в этом браузере */
 const HIST_KEY = 'hb_search_history';
@@ -679,17 +775,17 @@ function histRemove(q) { histSet(histGet().filter((x) => x !== q)); }
 function showHistory() {
   const box = $('#searchResults');
   const list = histGet();
-  if (!list.length) { hideResults(); return; }
   ++searchSeq;
   box.innerHTML = ''; searchItems = []; searchActive = -1;
   box.appendChild(searchOpts());
+  if (!list.length) { box.hidden=false; return; }
   box.appendChild(el('div', { class: 'sr-head', text: 'Недавние запросы' }));
   for (const q of list) {
     const row = el('div', { class: 'sr-item sr-hist', role: 'button', tabindex: '-1' },
       `<div class="sr-top"><span class="fi-icon">${ICON.clock}</span><span class="sr-doc">${esc(q)}</span><button class="icon-btn sr-del" type="button" title="Убрать из истории" aria-label="Убрать из истории">${ICON.close}</button></div>`);
     row.onclick = (e) => {
       if (e.target.closest('.sr-del')) { e.stopPropagation(); histRemove(q); showHistory(); return; }
-      searchInput().value = q; searchInput().focus(); runSearch();
+      searchInput().value = q; focusSearch();
     };
     box.appendChild(row); searchItems.push(row);
   }
@@ -697,19 +793,30 @@ function showHistory() {
   clr.onclick = () => { histSet([]); hideResults(); };
   box.appendChild(clr);
   box.hidden = false;
+  box.scrollTop = 0;
 }
 
 async function runSearch() {
+  clearTimeout(searchTimer);
   const q = searchInput().value.trim();
   const box = $('#searchResults');
   if (!q) { showHistory(); return; }
   const seq = ++searchSeq;
+  searchAbort?.abort();
+  searchActive = -1;
+  if (q.length > 500) {
+    box.textContent='Сократите запрос до 500 символов.';
+    box.hidden=false;
+    searchItems=[];
+    return;
+  }
+  searchAbort = new AbortController();
   let data;
   let url = '/api/search?q=' + encodeURIComponent(q);
-  if (store.get('searchOld', false) === true) url += '&old=1';
+  if (filter11.includeOld()) url += '&old=1';
   if (!store.get('expand',true)) url+='&expand=0';
   if (searchRaw === q) url += '&fix=0';
-  try { data = await api('GET', url); } catch (e) { if(seq===searchSeq){box.textContent=e.message;box.hidden=false;searchItems=[];}return; }
+  try { data = await filter11.results(url,searchAbort.signal); } catch (e) { if(seq===searchSeq){box.textContent=e.message;box.hidden=false;searchItems=[];}return; }
   if (seq !== searchSeq) return;
   const qs = data.corrected ? data.corrected.query : (data.effective ?? q);   // что реально искали: по нему подсвечиваем и открываем документ
   box.innerHTML = ''; searchItems = []; searchActive = -1;
@@ -719,7 +826,7 @@ async function runSearch() {
     const fx = el('div', { class: 'sr-fix' });
     fx.appendChild(el('span', {}, (data.corrected.kind === 'layout' ? 'Раскладка исправлена. ' : 'Исправлена опечатка. ') + 'Показаны результаты по «<b>' + esc(qs) + '</b>». '));
     const raw = el('button', { class: 'sr-fix-btn', type: 'button', text: 'Искать «' + q + '»' });
-    raw.onclick = () => { searchRaw = q; searchInput().focus(); runSearch(); };
+    raw.onclick = () => { searchRaw = q; focusSearch(); };
     fx.appendChild(raw);
     box.appendChild(fx);
   }
@@ -732,8 +839,19 @@ async function runSearch() {
     }
   }
   if (data.results.length) {
-    box.appendChild(el('div', { class: 'sr-head', text: 'Документы' }));
+    const files = new Set(data.results.map(r=>r.doc_id)).size;
+    const hits = data.results.length;
+    box.appendChild(el('div', { class: 'sr-head',
+      text: hits+' '+plural(hits,'фрагмент','фрагмента','фрагментов')+' · '+files+' '+plural(files,'документ','документа','документов') }));
+    // Keep ranking and keyboard order intact. Only consecutive results share a heading.
+    let group, previous;
     for (const r of data.results) {
+      const first = !group || r.doc_id!==previous;
+      if(first) {
+        group=el('div',{class:'sr-file',role:'group','aria-label':r.doc_name+' · '+r.folder_path});
+        box.append(group);
+        previous=r.doc_id;
+      }
       const badges = [];
       if (r.kind === 'name') badges.push('<span class="chip chip-ok">по названию</span>');
       if (r.chunk_kind === 'table') badges.push('<span class="chip">таблица</span>');
@@ -742,29 +860,58 @@ async function runSearch() {
       badges.push(...termChips(r));
       const sec = r.address ? esc(r.address) : r.section ? `<span class="sr-sec">п. ${esc(r.section)}</span>` : '';
       const pageTxt = r.address ? "лист "+r.page : r.page === r.page_to || !r.page_to ? `стр. ${r.page}` : `стр. ${r.page}–${r.page_to}`;
+      const heading = first ? `<div class="sr-top"><span class="sr-doc">${highlight(r.doc_name, qs)}</span><span class="sr-path">${esc(r.folder_path)}</span></div>` : '';
       const b = el('button', { class: 'sr-item', type: 'button' },
-        `<div class="sr-top"><span class="sr-doc">${highlight(r.doc_name, qs)}</span><span class="sr-path">${esc(r.folder_path)}</span></div>
-         <div class="sr-meta">${sec}<span>${esc(r.title || '')}</span><span>· ${pageTxt}</span>${badges.join('')}</div>
+        `${heading}<div class="sr-meta"><span class="sr-page">${pageTxt}</span>${sec}${r.title?'<span>'+esc(r.title)+'</span>':''}${badges.join('')}</div>
          ${r.snippet ? `<div class="sr-snip">${r.snippet}</div>` : ''}`);
-      b.onclick = () => { histAdd(q); hideResults(); openViewer(r.doc_id, { q: qs, chunk: r.chunk_id, page:r.page, row:r.row,col:r.col }); };
-      box.appendChild(b); searchItems.push(b);
+      if(!first) b.title=r.doc_name+' · '+pageTxt;
+      b.onclick = () => {
+        histAdd(q);
+        filter11.remember(searchItems.indexOf(b));
+        hideResults();
+        openViewer(r.doc_id, { q: qs, chunk: r.chunk_id, page:r.page, row:r.row,col:r.col });
+      };
+      const row=el('div',{class:'sr-action'});
+      const print=el('button',{type:'button',class:'icon-btn sr-print',title:'Печать · '+pageTxt,'aria-label':'Печать · '+r.doc_name+' · '+pageTxt},
+        '<svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round"><path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1.5"/></svg>');
+      print.onclick=()=>{
+        const doc=state.docs.find(d=>d.id===r.doc_id);
+        if(!doc)return toast('Файл больше не доступен. Обновите список',true);
+        printDesk.open(doc, {page:r.page, sheet:r.address?r.page:undefined, query:qs});
+      };
+      row.append(b,print);group.append(row);searchItems.push(b);
     }
   }
   if (!searchItems.length) box.appendChild(el('div', { class: 'sr-empty' }, `По запросу «${esc(q)}» ничего не найдено. Файлы, которые ещё обрабатываются, появятся в поиске после распознавания.`));
   box.hidden = false;
+  box.scrollTop = 0;
 }
 
 function setActiveResult(i) {
   searchItems.forEach((b, k) => b.classList.toggle('active', k === i));
   searchActive = i;
-  if (searchItems[i]) searchItems[i].scrollIntoView({ block: 'nearest' });
+  if (searchItems[i]) {
+    const box=$('#searchResults');
+    box.style.scrollPaddingTop=(box.querySelector('.sr-opts').offsetHeight+6)+'px';
+    searchItems[i].scrollIntoView({ block: 'nearest' });
+  }
 }
 
 function wireSearch() {
   const inp = searchInput();
-  inp.addEventListener('input', () => { searchRaw = null; clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 220); });
-  inp.addEventListener('focus', () => { if (!inp.value.trim()) showHistory(); else if (searchItems.length) $('#searchResults').hidden = false; });
+  inp.addEventListener('input', () => {
+    searchRaw = null; hideResults();
+    const box=$('#searchResults');
+    box.replaceChildren(searchOpts());
+    box.hidden=false;
+    searchItems=[];
+    searchTimer = setTimeout(runSearch, 220);
+  });
+  inp.addEventListener('focus', () => {
+    if (!filter11.restoring()) runSearch();
+  });
   inp.addEventListener('keydown', (e) => {
+    if ($('#searchResults').hidden && ['ArrowDown','ArrowUp'].includes(e.key)) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); if (searchItems.length) setActiveResult((searchActive + 1) % searchItems.length); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); if (searchItems.length) setActiveResult((searchActive - 1 + searchItems.length) % searchItems.length); }
     else if (e.key === 'Enter') { e.preventDefault(); clearTimeout(searchTimer); if (searchActive >= 0) searchItems[searchActive].click(); else { histAdd(inp.value); runSearch(); } }
@@ -777,6 +924,10 @@ function wireSearch() {
 let V = null;   // состояние открытого просмотрщика
 
 let opening = null;
+const viewer11 = createViewer11({
+  $, el, store, api, toast, open: openViewer, current: () => V, curPage,
+  resize: resizePages, renderBoxes, note: doc => library11.note(doc),
+});
 
 async function openViewer(docId, options) {
   if(V?.editing && !confirm('Перейти без сохранения правки?'))return;
@@ -807,11 +958,15 @@ async function openViewer(docId, options) {
   };
   desk.enter(session);
   if(data.sheets){
-    try{await desk.grid(session,data.sheets,{...p,page:data.target});}
+    try {
+      await desk.grid(session,data.sheets,{...p,page:data.target});
+      if (V === session) { viewer11.attach(session); printDesk.viewer(session); }
+    }
     catch(e){if(V===session){closeViewer();toast(e.message,true);}}
     return;
   }
   buildViewer();
+  printDesk.viewer(session);
   gotoPage(data.target, true);
   await loadWindow(data.target);
   if (V !== session) return;
@@ -843,6 +998,7 @@ function closeViewer() {
   }
   $('#viewerHost').replaceChildren();
   if(desk.active())desk.leave();
+  filter11.restoreSearch();
 }
 
 function termBanner(d) {
@@ -902,6 +1058,7 @@ function buildViewer() {
     else if (e.key === 'ArrowDown') { e.preventDefault(); stepHit(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); stepHit(-1); }
   });
+  viewer11.attach(V);
   buildPages();
   wireSync();
 }
@@ -975,8 +1132,9 @@ function viewerKey(e) {
   if ($('#dialogHost').children.length || $('dialog[open]')) return;
   if (e.key === 'Escape') {
     e.stopPropagation();
+    if (viewer11.isFull()) { viewer11.fullscreen(); return; }
     if (V.editing) cancelEdit(); else closeViewer();
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); const f = $('#vFind'); f.focus(); f.select(); }
+  } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') { e.preventDefault(); const f = $('#vFind'); f.focus(); f.select(); }
 }
 
 /* правая панель */
@@ -1006,16 +1164,40 @@ const pgEl = n => V.pages[n - 1];
 function sizeSheets() {
   V.geometry = null;
   V.pw = pageWidthPx();
+  V.originalWidth = pgEl(1).getBoundingClientRect().width;
   $('#vParse').style.setProperty('--pw', V.pw + 'px');
   V.sheets.forEach((sh, i) => {
     const [w, h] = V.sizes[i] || [595, 842];
-    sh.style.minHeight = (V.pw * h / w) + 'px';
+    sh.style.minHeight = (V.view.flow ? 180 : V.pw * h / w) + 'px';
   });
+}
+
+// Меняя ширину или масштаб, остаёмся внутри прежней страницы.
+function resizePages(change, pointer) {
+  if (!V || V.grid || !V.pages) return;
+  const left = $('#vParse'), right = $('#vPageScroll');
+  const sc = pointer?.target.closest('.v-scroll') || (V.view.mode === 'text' ? left : right);
+  const offset = pointer ? pointer.clientY - sc.getBoundingClientRect().top : 0;
+  const top = sc.scrollTop + offset;
+  // Браузер уже мог обрезать scrollTop при уменьшении окна. Берём последнюю
+  // позицию до перевёрстки, а для масштабирования колесом — точку под курсором.
+  const pos = pointer ? (sc === left ? leftToPos(top) : rightToPos(top)) : V.view.position ?? 0;
+  const x = pointer ? pointer.clientX - sc.getBoundingClientRect().left : sc.clientWidth / 2;
+  const fraction = (sc.scrollLeft + x) / Math.max(1, sc.scrollWidth);
+  change?.();
+  sizeSheets();
+  alignAll();
+  computeAnchors();
+  setScroll(right, posToRight(pos) - offset);
+  setScroll(left, posToLeft(pos) - offset);
+  if (sc.clientWidth) sc.scrollLeft = fraction * sc.scrollWidth - x;
+  updatePager();
+  scheduleWindow();
 }
 
 function loadImage(n) {
   const pg = pgEl(n);
-  const width = V.pw * devicePixelRatio;
+  const width = (V.view.turns.get(n) % 2 ? pg.offsetHeight : V.originalWidth) * devicePixelRatio;
   const tier = width <= 1100 ? 1100 : width <= 1600 ? 1600 : 2200;
   if (V.images.get(n) === tier) return;
   V.images.set(n, tier);
@@ -1040,7 +1222,9 @@ function scheduleWindow() {
 async function loadWindow(n) {
   const session = V;
   const right = $('#vPageScroll');
-  const end = Math.floor(rightToPos(right.scrollTop + right.clientHeight)) + 1;
+  const left = $('#vParse');
+  const end = Math.floor(Math.max(rightToPos(right.scrollTop + right.clientHeight),
+    leftToPos(left.scrollTop + left.clientHeight))) + 1;
   const wanted = new Set([n]);
   for (let i = Math.max(1, n - 1); i <= Math.min(sheetCount(), Math.max(n + 1, Math.min(n + 7, end + 1))); i++) wanted.add(i);
   V.wanted = wanted;
@@ -1078,9 +1262,13 @@ async function loadWindow(n) {
     if (page !== n && !V.mounted.has(page) && !V.pending.has(page)) missing.push(page);
   }
   renderBoxes();
-  for (let i = 0; i < missing.length; i += 6) {
+  for (let i = 0; i < missing.length;) {
     if (session !== V || V.wanted !== wanted) return;
-    await fetchPages(missing.slice(i, i + 6));
+    // При уменьшенном масштабе уже загруженные страницы могут разделять
+    // недостающие. Сервер принимает окно не шире восьми страниц.
+    const first = i++;
+    while (i < missing.length && missing[i] - missing[first] < 8) i++;
+    await fetchPages(missing.slice(first, i));
   }
 }
 
@@ -1215,8 +1403,7 @@ function mountSheet(n, body, chunks) {
    Короткая и пустая страница занимает столько же места, сколько справа, поэтому прокрутка не «прыгает». */
 
 function pageWidthPx() {
-  const sc = $('#vPageScroll');
-  const pg = sc && $('.pg:not(.sheet)', sc);
+  const pg = V.sheets?.[0];
   return pg ? pg.getBoundingClientRect().width : 700;
 }
 function alignAll(numbers = V.mounted.keys()) {
@@ -1232,16 +1419,19 @@ function alignAll(numbers = V.mounted.keys()) {
     // Кегль зависит только от масштаба оригинала. При нехватке места
     // сокращаем свободные интервалы, а переполнение увеличивает высоту листа.
     sh.style.setProperty('--sw', (pw * 595 / width) + 'px');
-    sh.style.minHeight = H + 'px';
+    sh.style.minHeight = (V.view.flow ? 180 : H) + 'px';
     const items = (V.mounted.get(n) || []).filter(it => it.node.parentElement === sh && !it.node.hidden);
     const sw = sh.clientWidth, padL = parseFloat(getComputedStyle(sh).paddingLeft) || 0;
     for (const it of items) {
       const node = it.node;
       node.style.marginTop = '';
-      node.style.fontSize = it.seg?.fs ? (it.seg.fs * pw) + 'px' : '';
-      node.style.lineHeight = it.seg?.lh ? String(Math.max(1, it.seg.lh)) : '';
-      node.classList.toggle('has-fs', !!it.seg?.fs);
-      if (it.seg?.box) {
+      node.style.fontSize = !V.view.flow && it.seg?.fs ? (it.seg.fs * pw) + 'px' : '';
+      node.style.lineHeight = !V.view.flow && it.seg?.lh ? String(Math.max(1, it.seg.lh)) : '';
+      node.classList.toggle('has-fs', !V.view.flow && !!it.seg?.fs);
+      if (V.view.flow) {
+        node.style.marginLeft = '';
+        node.style.width = '';
+      } else if (it.seg?.box) {
         const [x0, , x1] = it.seg.box;
         node.style.boxSizing = 'border-box';
         node.style.marginLeft = Math.round(x0 * sw - padL - 13) + 'px';
@@ -1251,8 +1441,9 @@ function alignAll(numbers = V.mounted.keys()) {
       if (!table) continue;
       const span = it.seg?.box ? it.seg.box[3] - it.seg.box[1] : (it.chunk?.y1 ?? 0) - it.y;
       // Высота таблицы в CSS задаёт минимум, длинные строки могут переноситься.
-      table.style.height = span > 0 ? (span * H) + 'px' : '';
+      table.style.height = !V.view.flow && span > 0 ? (span * H) + 'px' : '';
     }
+    if (V.view.flow) continue;
     // Сначала измеряем весь лист, затем применяем отступы без повторной вёрстки.
     const top = sh.getBoundingClientRect().top;
     const bottom = items.reduce((y, it) => Math.max(y, it.node.getBoundingClientRect().bottom - top), 0);
@@ -1630,13 +1821,19 @@ function replaceBlock(id, align = true) {
 }
 
 function startEdit(id) {
+  if (V.editing === id || (V.editing && !confirm('Перейти без сохранения правки?'))) return;
   if (V.editing && V.editing !== id) { const prev = V.editing; V.editing = null; replaceBlock(prev); }
   V.te = null;
   V.editing = id; V.active = id;
   replaceBlock(id); markActive();
   const f = $('textarea, input', blockNode(id)); if (f) f.focus();
 }
-function cancelEdit() { const id = V.editing; V.editing = null; V.te = null; if (id) replaceBlock(id); }
+function cancelEdit() {
+  const id = V.editing;
+  if (id && !confirm('Отменить правку без сохранения?')) return;
+  V.editing = null; V.te = null;
+  if (id) replaceBlock(id);
+}
 async function saveEdit(id) {
   const session = V;
   const blk = blockNode(id);
@@ -1667,7 +1864,12 @@ function relTop(node, container) {
 // якоря: (где в левой панели, где в документе в страницах)
 function computeAnchors() {
   if (!V || !$('#vParse') || !$('#vPageScroll')) return;
-  const left = $('#vParse');
+  const left = $('#vParse'), right = $('#vPageScroll');
+  // Небольшой последний лист (масштаб, поворот) можно довести до верха панели.
+  // Иначе при повторном повороте под курсором уже окажется предыдущая страница.
+  const last = V.pages.at(-1), tail = $('.v-note', left);
+  last.style.marginBottom = Math.max(0, right.clientHeight - last.offsetHeight - 16) + 'px';
+  tail.style.marginBottom = Math.max(0, left.clientHeight - V.sheets.at(-1).offsetHeight - tail.offsetHeight - 30) + 'px';
   const pts = [{ top: 0, pos: 0 }];
   const marks = new Set([1, sheetCount()]);
   for (const n of V.mounted.keys()) for (const k of [n-1,n,n+1]) if (V.sheets[k-1]) marks.add(k);
@@ -1677,15 +1879,15 @@ function computeAnchors() {
     pts.push({ top: relTop(it.node, left), pos: Math.max(0, it.pos), mark: it.kind === 'sheet' });
   }
   // конец левой = конец правой, иначе последние экраны не доезжают
-  const right = $('#vPageScroll');
   const endTop = Math.max(1, left.scrollHeight - left.clientHeight + 6);
-  const endPos = rightToPos(Math.max(0, right.scrollHeight - right.clientHeight) + 6);
+  const endPos = V.view.mode === 'text' ? sheetCount() - 0.001 :
+    rightToPos(Math.max(0, right.scrollHeight - right.clientHeight) + 6);
   for (let i = pts.length - 1; i > 0; i--) if (pts[i].top >= endTop) pts.splice(i, 1);
   pts.push({ top: endTop, pos: endPos });
   pts.sort((a, b) => a.top - b.top);
-  // метка страницы рядом с абзацем даёт скачок - оставляем только абзац пройдёт страницу
+  // В режиме текста оставляем точное начало каждого листа для навигации.
   for (let i = pts.length - 2; i > 0; i--) {
-    if (pts[i].mark && pts[i + 1].top - pts[i].top < 60 && pts[i + 1].pos - pts[i].pos > 0.02) pts.splice(i, 1);
+    if (V.view.mode !== 'text' && !V.view.flow && pts[i].mark && pts[i + 1].top - pts[i].top < 60 && pts[i + 1].pos - pts[i].pos > 0.02) pts.splice(i, 1);
   }
   let m = 0;
   for (const p of pts) { m = Math.max(m, p.pos); p.pos = m; }
@@ -1738,11 +1940,17 @@ function setScroll(elm, top) {
   elm.scrollTop = Math.max(0, top);
   V.ign.set(elm, elm.scrollTop);
 }
-function curPage() { return Math.max(1, Math.min(V.doc.pages || 1, Math.floor(rightToPos($('#vPageScroll').scrollTop + 4) + 1e-6) + 1)); }
+function curPage() {
+  const pos = V.view?.mode === 'text' ? leftToPos($('#vParse').scrollTop + 7) :
+    rightToPos($('#vPageScroll').scrollTop + 4);
+  return Math.max(1, Math.min(V.doc.pages || 1, Math.floor(pos + 1e-6) + 1));
+}
 
 function wireSync() {
   const left = $('#vParse'), right = $('#vPageScroll');
-  const guard = (elm) => Math.abs(elm.scrollTop - (V.ign.get(elm) ?? -100)) < 0.5;
+  const reflow = () => Math.abs(pageWidthPx() - V.pw) > 0.5 ||
+    Math.abs(pgEl(1).getBoundingClientRect().width - V.originalWidth) > 0.5;
+  const guard = (elm) => Math.abs(elm.scrollTop - (V.ign.get(elm) ?? -100)) < 0.5 || reflow();
   left.addEventListener('scroll', () => {
     if (guard(left)) return;
     V.ign.delete(left);
@@ -1763,14 +1971,14 @@ function wireSync() {
     cancelAnimationFrame(V.resize);
     V.resize = requestAnimationFrame(() => {
       if (V !== session) return;
-      if (Math.abs(pageWidthPx() - V.pw) > 0.5) {
-        sizeSheets(); alignAll(); scheduleWindow();
-      }
-      computeAnchors();
+      if (reflow()) resizePages();
+      else computeAnchors();
     });
   });
   V.ro.observe($('.pages.sheets', left));
   V.ro.observe($('.pages', right));
+  V.ro.observe(left);
+  V.ro.observe(right);
   computeAnchors();
   updatePager();
 }
@@ -1778,6 +1986,8 @@ function wireSync() {
 function updatePager() {
   const total = V.doc.pages || 1;
   const n = curPage();
+  const pos = V.view.mode === 'text' ? leftToPos($('#vParse').scrollTop) : rightToPos($('#vPageScroll').scrollTop);
+  V.view.position = Math.max(n - 1, pos);
   $('#vPg').textContent = `стр. ${n} / ${total}`;
   $('#vPgPrev').disabled = n <= 1; $('#vPgNext').disabled = n >= total;
 }
@@ -1807,11 +2017,19 @@ function scrollToHit(h, markEl, blk) {
   computeAnchors();
   const right = $('#vPageScroll'), left = $('#vParse');
   const pg = pgEl(h.page);
-  if (pg) setScroll(right, relTop(pg, right) + Math.max(0, (h.boxes[0]?.[1]||0) * pg.offsetHeight - right.clientHeight / 3));
+  if (pg) {
+    const b = h.boxes[0] && viewer11.box(h.page, h.boxes[0]);
+    setScroll(right, relTop(pg, right) + Math.max(0, (b?.[1] || 0) * pg.offsetHeight - right.clientHeight / 3));
+    if (b && pg.offsetWidth > right.clientWidth) right.scrollLeft = b[0] * pg.offsetWidth - right.clientWidth / 3;
+  }
   const target = markEl || blk;
   if (target) {
     const top = relTop(target, left);
     setScroll(left, Math.max(relTop(V.sheets[h.page - 1], left), top - left.clientHeight / 3));
+    if (markEl && left.scrollWidth > left.clientWidth) {
+      const x = markEl.getBoundingClientRect().left - left.getBoundingClientRect().left;
+      left.scrollLeft += x - left.clientWidth / 3;
+    }
   }
   updatePager();
 }
@@ -1828,7 +2046,8 @@ function renderBoxes() {
       const pg = pgEl(h.page);
       const boxes = $('.page-boxes', pg);
       if (!boxes) continue;
-      for (const b of h.boxes) {
+      for (const orig of h.boxes) {
+        const b = viewer11.box(h.page, orig);
         const pad = 0.002;
         const d = el('div', { class: 'hit' + (i === V.idx ? ' cur' : '') });
         d.style.left = ((b[0] - pad) * 100) + '%'; d.style.top = ((b[1] - pad) * 100) + '%';
@@ -1902,7 +2121,10 @@ function showHit(i, scroll) {
   }
   if (scroll) {
     scrollToHit(h, markEl, blk);
-    if (!blk) setScroll($('#vParse'), posToLeft(rightToPos($('#vPageScroll').scrollTop)));
+    if (!blk) {
+      setScroll($('#vParse'), posToLeft(rightToPos($('#vPageScroll').scrollTop)));
+      updatePager();
+    }
     loadWindow(h.page);
   }
 }
@@ -1918,8 +2140,12 @@ const fmtBytes = (n) => {
 };
 
 function applyBrand() {
+  const locked = !!state.cfg.read_only;
+  document.body.classList.toggle('read-only', locked);
+  $('#settingsBtn').hidden = locked;
+  $('#uploadBtn').title = state.cfg.auto_sort ? 'Загрузить с автосортировкой по содержанию' : 'Загрузить в текущую папку';
   const name = state.cfg.app_name || 'Хранилище документов';
-  const b = $('#brandName'); if (b) b.textContent = name;
+  const b = $('#brandName'); if (b) b.textContent = name + (locked ? ' · Только чтение' : '');
   document.title = name + ' · Handbook ' + state.cfg.version;
 }
 
@@ -1965,7 +2191,7 @@ function runWizard() {
           <input class="dlg-input" id="wzName" maxlength="40" value="${esc(W.name)}"></label>
         <div class="wiz-choice">
           <div class="wiz-card ${W.mode === 'storage' ? 'sel' : ''}" data-m="storage"><b>Подключить мою папку</b><span>Папки и PDF берутся с диска как есть, файлы не копируются и не меняются. Поиск строится по ним.</span></div>
-          <div class="wiz-card ${W.mode === 'demo' ? 'sel' : ''}" data-m="demo"><b>Учебный набор</b><span>Готовые папки и 54 учебных документа, чтобы посмотреть, как всё работает.</span></div>
+          <div class="wiz-card ${W.mode === 'demo' ? 'sel' : ''}" data-m="demo"><b>Учебный набор</b><span>Попробуйте поиск и печать на примерах из готовых папок.</span></div>
         </div>`;
       for (const c of $$('.wiz-card', body)) c.onclick = () => { W.name = $('#wzName').value; W.mode = c.dataset.m; W.auto_sort = W.mode === 'demo'; draw(); };
       frame('Первая настройка', 'Хранилище работает как оболочка над обычной папкой: подключите её, и документы будут распознаны, дерево папок повторит дерево на диске, а поиск пойдёт по содержимому.', body, {
@@ -2069,7 +2295,7 @@ async function openSettings() {
   const row = (title, hint, ctrl) => `<div class="wiz-opt"><div class="o-txt"><b>${title}</b><small>${hint}</small></div>${ctrl}</div>`;
   const body = `<label class="fld" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--fg-muted);margin-bottom:8px">Название
       <input class="dlg-input" id="stName" maxlength="40" value="${esc(c.app_name)}"></label>
-    <div class="set-info">${st ? 'Подключена папка: <b>' + esc(c.root) + '</b>' : 'Учебный набор документов'}</div>` +
+    <div class="set-info">${st ? (c.local ? 'Подключена папка: <b>' + esc(c.root) + '</b>' : 'Подключена папка на сервере') : 'Учебный набор документов'}</div>` +
     row('Автосортировка', st ? 'Новые файлы во «Входящих» раскладываются по другим папкам по содержанию.' : 'Загруженные файлы раскладываются по содержанию.',
       `<label class="switch"><input type="checkbox" id="stAuto" ${c.auto_sort ? 'checked' : ''}></label>`) +
     (st ? row('Проверка изменений', 'Как часто смотреть, что изменилось в папке снаружи.',
@@ -2089,6 +2315,7 @@ async function openSettings() {
         try { const r = await api('POST', '/api/storage/rescan'); toast(r.changed ? 'Найдены изменения, список обновлён' : 'Изменений нет'); await refresh({ quiet: true }); } catch (e) { toast(e.message, true); }
         re.disabled = false;
       };
+      $('#stChange', d).hidden = !c.local;
       $('#stChange', d).onclick = async () => {
         const sure = await dialog({ title: 'Сменить хранилище?', ok: 'Отключить', danger: true,
           bodyHtml: '<p style="margin:0;line-height:1.5">Текущее хранилище будет отключено, индекс поиска и ручные правки распознанного удалятся. Сами файлы не затрагиваются. Затем откроется мастер подключения.</p>' });
@@ -2107,7 +2334,6 @@ async function openSettings() {
   if (ok) {
     applyBrand();
     state.auto = state.cfg.auto_sort;
-    $('#autoSort').checked = state.auto;
     toast('Настройки сохранены');
   }
 }
@@ -2116,11 +2342,13 @@ let lastRev = null;
 async function pollStatus() {
   let s;
   try { s = await api('GET', '/api/status'); } catch { return; }
+  library11.updateStatus(s);
   const u = s.usage || {};
   const fill = $('#stFill'), txt = $('#stText'), path = $('#stPath');
   if (fill && u.total) fill.style.width = Math.min(100, Math.max(1, 100 * (u.total - u.free) / u.total)) + '%';
   const legacy = s.legacy_doc || 0;
-  if (txt) {
+  if (txt && !state.cfg.local) txt.textContent = 'Документов: ' + s.documents;
+  if (txt && state.cfg.local) {
     txt.textContent = `Документы: ${fmtBytes(u.used)} · свободно на диске ${fmtBytes(u.free)}` + (legacy ? ` · .doc пропущено: ${legacy}` : '');
     txt.title = legacy ? `Старый формат .doc не читается, пересохраните как .docx:\n${(s.legacy_examples || []).join('\n')}${legacy > 5 ? '\n...' : ''}` : '';
   }
@@ -2129,48 +2357,48 @@ async function pollStatus() {
   if (path) path.textContent = s.root || '';
   if (s.storage_error && s.storage_error !== state.lastStErr) toast(s.storage_error, true);
   state.lastStErr = s.storage_error;
-  if (lastRev !== null && s.rev !== lastRev && !V) await refresh({ quiet: true }).catch(() => {});
+  // If the viewer is open, keep the previous revision until the list is visible again.
+  if (V) return;
+  if (lastRev !== null && s.rev !== lastRev) {
+    try { await refresh({ quiet: true }); } catch { return; }
+  }
   lastRev = s.rev;
 }
 
 /* ---- запуск ---- */
 async function init() {
   try { state.cfg = await api('GET', '/api/config'); } catch (e) { toast('Не удалось связаться с сервером: ' + e.message, true); return; }
+  if (!state.cfg.configured && !state.cfg.local) return toast('Первую настройку выполните на сервере', true);
   if (!state.cfg.configured) { await runWizard(); store.set('cur', ROOT); }
   applyBrand();
   state.expanded = new Set(store.get('expanded', ['tk', 'ot']));
   state.auto = !!state.cfg.auto_sort;
   state.cur = store.get('cur', ROOT);
-  const sw = $('#autoSort');
-  sw.checked = state.auto;
-  sw.onchange = async () => {
-    state.auto = sw.checked;
-    try { state.cfg = await api('PATCH', '/api/config', { auto_sort: state.auto }); } catch (e) { toast(e.message, true); }
-    toast(state.auto ? 'Автосортировка включена: файлы раскладываются по содержанию' : 'Автосортировка выключена: файлы попадают в открытую папку');
-  };
   $('#settingsBtn').onclick = openSettings;
   $('#newFolderBtn').onclick = createFolder;
-  $('#reparseAllBtn').onclick = () => reparseFolder(state.cur === ROOT ? null : state.cur, (state.folders.find((f) => f.id === state.cur) || {}).name);
   $('#uploadBtn').onclick = () => $('#fileInput').click();
   $('#fileInput').onchange = (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) uploadFiles(fs); };
-  $('#sortInboxBtn').onclick = async () => {
-    try { const r = await api('POST', '/api/autosort/inbox'); await refresh({ quiet: true }); toast(`Распределено: ${r.moved}, осталось во «Входящих»: ${r.left}`); }
-    catch (e) { toast(e.message, true); }
-  };
-  wireSearch(); wireContentDrop();
+  library11.start(files11);
+  wireSearch(); if (!state.cfg.read_only) wireContentDrop();
   document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !V) { e.preventDefault(); searchInput().focus(); searchInput().select(); }
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK' && !V && !$('dialog[open],.overlay,.wiz-overlay')) { e.preventDefault(); searchInput().focus(); searchInput().select(); }
   });
   try { await refresh({ quiet: true }); } catch (e) { toast('Не удалось загрузить данные: ' + e.message, true); }
   await pollStatus();
   setInterval(pollStatus, 6000);
   desk.start();
 }
-const desk=createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current:()=>V,open:openViewer,close:closeViewer,refresh,search:searchInput,
+const desk=createWorkspace({seamlessCopy,actions11:{
+    hasBasket:()=>printDesk.hasBasket(),print:()=>printDesk.basket(),notes:()=>library11.notes(),trash:()=>library11.trash(),shortcuts:()=>library11.shortcuts()
+  },$,el,esc,store,api,toast,state,current:()=>V,open:openViewer,close:closeViewer,refresh,search:searchInput,
   position:()=>{
     const page=curPage(), c=V.chunks.find(x=>x.id===V.active && x.page<=page && x.page_to>=page);
-    return {page,pos:rightToPos($('#vPageScroll').scrollTop),chunk:c?.id,fp:c?.fingerprint};
+    return {page,pos:V.view?.position ?? rightToPos($('#vPageScroll').scrollTop),chunk:c?.id,fp:c?.fingerprint};
   }
 });
+const printDesk = createPrintDesk({api,toast,state,current:()=>V,pageNumber:curPage});
+const library11 = createLibrary11({state,store,api,toast,el,$,refresh,render,viewer11,desk,printDesk,current:()=>V,open:openViewer});
+const files11 = createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,library11,pickFolder,
+  descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,preview:doc=>viewer11.quick(doc)});
 init();
 })();

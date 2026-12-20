@@ -1,0 +1,20 @@
+# Transitive dependencies. Direct pins live in requirements.txt.
+# Applies to CPython 3.13 x64 on Windows, except protobuf on all platforms.
+blinker==1.9.0; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+click==8.3.1; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+colorama==0.4.6; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+et-xmlfile==2.0.0; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+flatbuffers==25.12.19; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+itsdangerous==2.2.0; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+jinja2==3.1.6; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+markupsafe==3.0.3; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+networkx==3.6.1; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+onnxruntime==1.31.1; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+packaging==25.0; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+protobuf==6.33.6
+psutil==7.2.2; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+pymupdf-layout==2.1; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+pymupdf4llm==2.1; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+pyyaml==6.0.3; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+tabulate==0.10.0; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"
+typing-extensions==4.15.0; sys_platform == "win32" and python_version == "3.13" and platform_machine == "AMD64" and implementation_name == "cpython"

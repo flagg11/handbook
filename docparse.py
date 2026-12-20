@@ -146,7 +146,7 @@ def ocr_status():
 
 def _ocr_data(img, psm, min_conf=None):
     mod, lang = _init_tess()
-    d = mod.image_to_data(img, lang=lang, config=f"--psm {psm}", output_type=mod.Output.DICT)
+    d = mod.image_to_data(img, lang=lang, config=f"--psm {psm}", output_type=mod.Output.DICT, timeout=90)
     lines, order, words = {}, [], []
     for i, txt in enumerate(d["text"]):
         txt = txt.strip()

@@ -1,6 +1,7 @@
 /* One live viewer. Tabs contain only serializable navigation state. */
-function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,open,close,position,refresh,search}) {
+function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,open,close,position,refresh,search,actions11}) {
   const tabs = new Map(), bar = el('nav',{class:'desk','aria-label':'Открытые документы'});
+  const closed = [];
   const bookKey = 'hb-marks', sessionKey = 'hb-session';
   let restoring = store.get('hb-restore',true), selected = '', modal, selection = '', savedRange;
   const get = url => api('GET',url);
@@ -39,6 +40,9 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
   function remove(id) {
     if(id===selected && current()?.editing && !confirm('Закрыть без сохранения правки?')) return;
     const ids=[...tabs.keys()], i=ids.indexOf(id);
+    if(i<0)return;
+    save();
+    remember(tabs.get(id));
     tabs.delete(id);
     if(id===selected) {
       close();
@@ -46,6 +50,18 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
       if(next) visit(next);
     }
     draw();save();
+  }
+  function remember(tab) {
+    closed.push(tab);
+    if(closed.length>20)closed.shift();
+  }
+  const canReopen=tab=>tab && !tabs.has(tab.id) && state.docs.some(d=>d.id===tab.id);
+  function reopen(){
+    while(closed.length){
+      const tab=closed.pop();
+      if(canReopen(tab)){visit(tab);return;}
+    }
+    toast('Нет закрытых вкладок');
   }
   function draw() {
     bar.replaceChildren(button('Библиотека',()=>{if(!current()?.editing||confirm('Уйти без сохранения правки?'))close();}));
@@ -103,7 +119,7 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
       }
     },true);
     document.addEventListener('keydown',e=>{
-      if(modal||e.target.matches('input,textarea,select,[contenteditable]'))return;
+      if(modal||document.querySelector('dialog[open],.overlay,.wiz-overlay')||e.target.matches('input,textarea,select,[contenteditable]'))return;
       if(e.altKey && /^[1-9]$/.test(e.key) && tabs.size>=+e.key){
         e.preventDefault();visit([...tabs.values()][+e.key-1]);
       }
@@ -177,12 +193,32 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     const m=panel('Инструменты'), v=current();
     const group=(title,...items)=>{const s=el('section');s.append(el('h4',{text:title}),...items);m.append(s);};
     if(v)group('Документ',button('Связи',references),button('Сравнить',compare),button('История правок',historyPanel),
-      button('Обновить индекс',()=>reparse(false)),...(!v.grid?[button('OCR страниц',()=>reparse(true))]:[]));
-    group('Библиотека',button('Центр управления',center),button('Расширенный поиск',advanced),button('Словарь',dictionary));
-    group('Рабочее пространство',button(restoring?'Отключить восстановление':'Восстанавливать сеанс',()=>{restoring=!restoring;store.set('hb-restore',restoring);save();tools();}),
-      button('Закрыть остальные',()=>{for(const id of tabs.keys())if(id!==selected)tabs.delete(id);save();draw();m.close();}),
-      button('Закрыть все и очистить сеанс',()=>{if(!confirm('Закрыть все вкладки?'))return;tabs.clear();close();search().value='';save();m.close();}));
-    m.append(el('p',{text:'Alt + 1…9 переключает вкладки. Сеанс и закладки хранятся в этом браузере.'}));
+      ...(state.cfg.read_only?[]:[button('Обновить индекс',()=>reparse(false)),...(!v.grid?[button('OCR страниц',()=>reparse(true))]:[])]));
+    group('Библиотека',...(!state.cfg.read_only?[button('Центр управления',center)]:[]),button('Расширенный поиск',advanced),button('Словарь',dictionary));
+    // The library sidebar already exposes notes and trash on wide screens.
+    const sidebarVisible=()=>!v && !!$('#myNotes').getClientRects().length;
+    const actions=[];
+    if(actions11.hasBasket())actions.push(button('Комплект печати',()=>{m.close();actions11.print();}));
+    if(!sidebarVisible()){
+      actions.push(button('Мои заметки',()=>{m.close();actions11.notes();}));
+      if(!state.cfg.read_only)actions.push(button('Корзина',()=>{m.close();actions11.trash();}));
+    }
+    actions.push(button('Горячие клавиши',()=>{m.close();actions11.shortcuts();}));
+    group('Действия',...actions);
+    const session=[button(restoring?'Отключить восстановление':'Восстанавливать сеанс',()=>{
+      restoring=!restoring;store.set('hb-restore',restoring);save();tools();
+    })];
+    if(closed.some(canReopen))session.push(button('Вернуть вкладку · Alt + 0',()=>{m.close();reopen();}));
+    if(selected && tabs.size>1)session.push(button('Закрыть остальные',()=>{
+      for(const [id,tab] of tabs)if(id!==selected){remember(tab);tabs.delete(id);}
+      draw();save();m.close();
+    }));
+    if(tabs.size)session.push(button('Закрыть все и очистить сеанс',()=>{
+      if(!confirm('Закрыть все вкладки и очистить сеанс?'))return;
+      tabs.clear();closed.length=0;close();search().value='';save();m.close();
+    }));
+    group('Рабочее пространство',...session);
+    m.append(el('p',{text:(tabs.size>1?'Alt + 1…9 переключает вкладки. ':'')+'Сеанс и закладки хранятся в этом браузере.'}));
   }
 
 
@@ -361,7 +397,11 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     m.append(el('p',{text:'Словарь общий для библиотеки. Расширение применяется к запросу, совпадающему с сокращением.'}),
       button(enabled?'Отключить у меня':'Включить у меня',()=>{store.set('expand',!enabled);dictionary();}),term,meaning,
       button('Сохранить',()=>{if(term.value.trim()&&meaning.value.trim())return put(term.value,meaning.value);}));
+    if(state.cfg.read_only){
+      term.remove();meaning.remove();m.lastElementChild.remove();
+    }
     for(const x of await get('/api/terms')){
+      if(state.cfg.read_only){m.append(el('p',{text:x.term+' · '+x.meaning}));continue;}
       const row=el('section');row.append(button(x.term+' · '+x.meaning,()=>{term.value=x.term;meaning.value=x.meaning;}),
         button('Удалить',()=>{if(confirm('Удалить из общего словаря?'))return put(x.term,'');}));m.append(row);
     }
@@ -432,9 +472,9 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     const mb=n=>(n/1048576).toFixed(1)+' МБ';
     m.append(el('p',{text:'Handbook '+diag.version+' · Индекс '+mb(diag.db)+' · Кеш страниц '+mb(diag.cache)+' · OCR '+(diag.ocr.engine||'недоступен')+' · Авторизация '+(diag.auth?'включена':'выключена')+' · '+(queue.paused?'Очередь на паузе':'Очередь включена')}),
       button('Обновить',()=>center(filter,q,offset)),button(queue.paused?'Возобновить':'Пауза после файла',()=>actions(queue.paused?'resume':'pause')));
-    if(diag.local)m.append(button('Очистить кеш страниц',async()=>{
+    m.append(button('Очистить кеш страниц',async()=>{
       if(!confirm('Удалить производные изображения и размеры страниц?'))return;
-      const res=await fetch('/api/diagnostics',{method:'POST',headers:{'X-Clear':'pages'}});
+      const res=await fetch('/api/diagnostics',{method:'POST',headers:{'X-Clear':'pages','X-Handbook-Request':'1'}});
       if(!res.ok)throw Error('Очистка не выполнена');await center(filter,q);
     }));
     const sections=el('section'),input=el('input',{placeholder:'Фильтр по имени',type:'search'}),list=el('div');
@@ -483,6 +523,6 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     input.value=q;input.oninput=()=>{offset=0;q=input.value;render();};
     m.append(sections,input,button('По имени / объёму',()=>{sort=sort==='name'?'pages':'name';render();}),list);render();
   }
-  return {start,save,enter,leave,grid,remove,reparse,advanced,active:()=>selected,restore:id=>tabs.get(id)};
+  return {start,save,enter,leave,grid,remove,reopen,reparse,advanced,active:()=>selected,restore:id=>tabs.get(id)};
 }
 

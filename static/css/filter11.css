@@ -1,0 +1,59 @@
+/* Search controls and Library / Find filters */
+.searchwrap .search {padding-right:100px}
+.searchwrap.filtered .search {padding-right:118px}
+.searchwrap.with-old .search {padding-right:140px}
+.searchwrap .kbd {right:49px}
+.searchwrap.filtered .kbd {right:68px}
+.searchwrap.with-old .kbd {right:89px}
+.filter-trigger {position:absolute;right:5px;top:50%;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;gap:4px;padding:0 8px;min-width:32px;height:30px;border:none;border-radius:7px;color:var(--fg-muted);background:transparent;font-size:12px;font-weight:700}
+.filter-trigger span:empty {display:none}
+.filter-trigger:hover,.filter-trigger.on {color:var(--accent);background:var(--accent-soft)}
+.filter-trigger.on {box-shadow:inset 0 0 0 1px var(--accent)}
+.filter-old {display:grid;place-items:center;color:var(--warn-fg);background:var(--warn-bg);width:18px;height:18px;border-radius:50%}
+.search-results .sr-opts {gap:6px 14px;align-items:center;position:sticky;top:-6px;z-index:1;background:var(--surface);padding:9px 12px}
+.search-results .sr-opts:only-child {border:0;margin-bottom:-6px}
+.search-results .sr-scope {font-size:12.5px;gap:6px;min-height:21px}
+.search-results .sr-scope input {margin:0}
+.search-results .sr-scope:has(:checked) {color:var(--accent)}
+.sr-opts .sr-fix-btn {margin-left:auto;font-size:12px}
+.sr-old {font-size:12px;color:var(--warn-fg);background:var(--warn-bg);border:0;border-radius:6px;padding:3px 7px}
+.sr-old:hover {text-decoration:underline}
+.sr-file+.sr-file {border-top:1px solid var(--border);margin-top:3px;padding-top:3px}
+.sr-file .sr-meta:first-child {margin-top:0}
+.sr-file .sr-action+.sr-action {position:relative}
+.sr-file .sr-action+.sr-action::before {content:"";position:absolute;top:0;left:10px;right:36px;border-top:1px dashed var(--border)}
+.sr-file .sr-top {gap:2px 8px}
+.sr-file .sr-path {color:var(--fg-muted)}
+.sr-file .sr-page {font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums}
+.sr-action {display:flex;align-items:center;gap:3px}
+.sr-action>.sr-item {min-width:0;flex:1;overflow-wrap:anywhere}
+.sr-action>.sr-print {flex:none;margin-right:2px}
+.sr-action:hover .sr-print {color:var(--accent);background:var(--surface-2)}
+.filter-panel {position:fixed;width:min(645px,96vw);border:1px solid var(--border);border-radius:15px;box-shadow:var(--shadow);background:var(--surface);color:var(--fg);padding:0;margin:auto;max-height:94vh}
+.filter-panel::backdrop {background:#0b152959}
+.filter-panel form {max-height:92vh;display:flex;flex-direction:column}
+.filter-panel header,.filter-panel footer {display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none;padding:14px 22px}
+.filter-panel h2 {margin:0;font-size:18px;font-weight:650}
+.filter-panel header {border-bottom:1px solid var(--border)}
+.filter-panel header button {font-size:22px}
+.filter-panel footer {border-top:1px solid var(--border)}
+.filter-panel section {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 18px;padding:16px 22px;overflow:auto}
+.filter-panel fieldset {display:flex;align-items:stretch;gap:6px;min-width:0;padding:0;border:none;margin:0}
+.filter-panel label,.filter-panel legend {color:var(--fg-muted);font-size:12px;font-weight:500;display:block;min-width:0;padding:0}
+.filter-panel input:not([type="checkbox"]),.filter-panel select {color:var(--fg);background:var(--surface-2);width:100%;min-width:0;flex:1;border:1px solid var(--border);display:block;padding:0 8px;border-radius:7px;font:inherit;font-size:13px;height:34px;margin-top:5px}
+.filter-panel input[type="date"] {font-variant-numeric:tabular-nums}
+.filter-panel input[type="checkbox"] {accent-color:var(--accent)}
+.filter-panel input:focus,.filter-panel select:focus {outline:1px solid var(--accent)}
+.filter-panel .filter-toggles {display:flex;flex-wrap:wrap;align-content:center;gap:6px 14px}
+.filter-panel .filter-toggles label {display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--fg)}
+.filter-panel .filter-toggles label:has(:disabled) {color:var(--fg-muted);cursor:default}
+.filter-panel p {margin:0;padding:0 22px 13px;font-size:12px;color:var(--fg-muted)}
+@media(max-width:850px) {
+  .searchwrap .kbd {display:none}
+  .searchwrap .search,.searchwrap.filtered .search {padding-right:64px}
+  .searchwrap.with-old .search {padding-right:88px}
+}
+@media(max-width:630px) {
+  .filter-panel section {grid-template-columns:1fr;padding:12px 16px}
+  .filter-panel p {padding:0 16px 12px}
+}

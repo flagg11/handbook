@@ -22,25 +22,31 @@ def decode(raw):
         return raw.decode("cp1251")
 
 
+def check_office(z, required):
+    if required not in z.namelist() or any(i.flag_bits & 1 for i in z.infolist()):
+        raise ValueError("Повреждённый или зашифрованный документ")
+    if len(z.infolist()) > 5000 or sum(i.file_size for i in z.infolist()) > 128*1024**2:
+        raise ValueError("Распакованный документ превышает лимит 128 МБ или 5000 элементов")
+    if any('vbaproject' in x.lower() for x in z.namelist()):
+        raise ValueError("Документы с макросами не поддерживаются")
+    for member in z.namelist():
+        if member.lower().endswith(('.xml','.rels')):
+            with z.open(member) as f:
+                tail = b''
+                while block := f.read(65536):
+                    buf = tail+block.replace(b'\0',b'')
+                    if b'<!DOCTYPE' in buf or b'<!ENTITY' in buf:
+                        raise ValueError("DTD не поддерживается")
+                    tail = buf[-16:]
+
+
 def workbook(path):
     from openpyxl import load_workbook
     from openpyxl.utils import range_boundaries
     from lxml import etree
 
     with zipfile.ZipFile(path) as z:
-        if len(z.infolist()) > 5000 or sum(i.file_size for i in z.infolist()) > 128*1024**2:
-            raise ValueError("Распакованная книга превышает лимит 128 МБ или 5000 элементов")
-        if any('vbaproject' in x.lower() for x in z.namelist()):
-            raise ValueError("Книги с макросами не поддерживаются")
-        for member in z.namelist():
-            if member.lower().endswith(('.xml','.rels')):
-                with z.open(member) as f:
-                    tail = b''
-                    while block := f.read(65536):
-                        buf = tail+block.replace(b'\0',b'')
-                        if b'<!DOCTYPE' in buf or b'<!ENTITY' in buf:
-                            raise ValueError("DTD не поддерживается")
-                        tail = buf[-16:]
+        check_office(z, "xl/workbook.xml")
         values = load_workbook(path,read_only=True,data_only=True,keep_links=False)
         try:
             for ws in values.worksheets:

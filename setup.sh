@@ -10,7 +10,7 @@ NORUN=0
 
 fail() { echo; echo "$1"; exit 1; }
 
-[ -f app.py ] && [ -f requirements.txt ] || fail "Не вижу app.py и requirements.txt рядом со скриптом. Положи setup.sh и run.sh в корень проекта Handbook."
+[ -f app.py ] && [ -f requirements.txt ] && [ -f constraints-win313.txt ] || fail "Нужны app.py, requirements.txt и constraints-win313.txt рядом со скриптом. Положи setup.sh и run.sh в корень проекта Handbook."
 
 echo "[1/4] Ищу Python 3.10 или новее..."
 PY=""
@@ -32,12 +32,18 @@ else
 fi
 echo
 
-if cmp -s requirements.txt .venv/requirements.installed; then
+if cmp -s requirements.txt .venv/requirements.installed &&
+    cmp -s constraints-win313.txt .venv/constraints.installed &&
+    .venv/bin/python -m pip install --dry-run --no-index --quiet --report - -r requirements.txt 2>/dev/null |
+      .venv/bin/python -c "import json,sys; sys.exit(bool(json.load(sys.stdin)['install']))" 2>/dev/null &&
+    .venv/bin/python -m pip check >/dev/null 2>&1; then
   echo "[3/4] Зависимости уже установлены."
 else
   echo "[3/4] Ставлю зависимости, это может занять несколько минут..."
   .venv/bin/python -m pip install --upgrade pip >/dev/null 2>&1
   .venv/bin/python -m pip install -r requirements.txt || fail "Не удалось установить зависимости. Проверь интернет и сообщение pip выше."
+  .venv/bin/python -m pip check || fail "Есть конфликт зависимостей."
+  cp constraints-win313.txt .venv/constraints.installed
   cp requirements.txt .venv/requirements.installed
 fi
 echo

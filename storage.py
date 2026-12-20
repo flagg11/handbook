@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import shutil
+import stat
+from pathlib import Path
 import threading
 import time
 import uuid
@@ -109,10 +111,38 @@ def root():
     return load()["root"]
 
 
+def _link(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0)
+                                             & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def contained(base, path):
+    # Проверяем также компоненты ещё не созданного пути.
+    try:
+        base, path = Path(os.path.abspath(base)), Path(os.path.abspath(path))
+        parts = path.relative_to(base).parts
+        if _link(base) or any(":" in part for part in parts):
+            return False
+        return (not any(_link(base.joinpath(*parts[:n])) for n in range(1, len(parts)+1))
+                and path.resolve().is_relative_to(base.resolve()))
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _inside(path):
-    r = os.path.realpath(root())
-    p = os.path.realpath(path)
-    return p == r or p.startswith(r + os.sep)
+    return bool(root()) and contained(root(), path)
+
+
+def checked_source(path):
+    if not _inside(path) or Path(path).resolve() == Path(root()).resolve():
+        raise ValueError("Недопустимый путь в хранилище")
+    return path
 
 
 def abs_of(rel):
@@ -222,10 +252,10 @@ def probe(path):
     t0 = time.time()
     capped = False
     for base, names, fnames in os.walk(path):
-        names[:] = [n for n in names if not n.startswith(".") and n.lower() not in SKIP_DIRS]
+        names[:] = [n for n in names if not n.startswith(".") and n.lower() not in SKIP_DIRS and not _link(os.path.join(base, n))]
         dirs += len(names)
         for f in fnames:
-            if is_doc(f):
+            if is_doc(f) and not _link(os.path.join(base, f)):
                 files += 1
                 try:
                     size += os.path.getsize(os.path.join(base, f))
@@ -256,6 +286,9 @@ def _walk(base):
                 if name.startswith(".") or name.lower() in SKIP_DIRS:
                     continue
                 crel = _join(rel, name)
+                if _link(e.path):
+                    failed.add(crel)
+                    continue
                 if e.is_dir(follow_symlinks=False):
                     dirs[crel] = e.path
                     stack.append((crel, e.path))
@@ -283,7 +316,7 @@ def ensure_inbox():
         index.st_retag_folder(existing["id"], index.INBOX)
         index.st_update_folder(index.INBOX, system=1)
         return
-    path = os.path.join(root(), name)
+    path = abs_of(name)
     try:
         os.makedirs(path, exist_ok=True)
     except OSError:
@@ -300,7 +333,7 @@ def sync(submit):
         state["scanning"] = True
         try:
             base = cfg["root"]
-            if not os.path.isdir(base):
+            if not os.path.isdir(base) or _link(base):
                 state["error"] = "Папка хранилища недоступна: " + base
                 return False
             state["error"] = ""
@@ -529,6 +562,7 @@ def update_folder(fid, name=None, parent_id="__keep__"):
 
 
 def _to_trash(path):
+    checked_source(path)
     cfg = load()
     if not cfg["trash"]:
         if os.path.isdir(path):
@@ -536,7 +570,7 @@ def _to_trash(path):
         else:
             os.remove(path)
         return
-    tdir = os.path.join(root(), TRASH)
+    tdir = abs_of(TRASH)
     os.makedirs(tdir, exist_ok=True)
     dst = os.path.join(tdir, time.strftime("%Y%m%d-%H%M%S_") + os.path.basename(path))
     dst = os.path.join(tdir, unique_name(tdir, os.path.basename(dst)))
@@ -592,7 +626,7 @@ def rename_doc(doc_id, name):
     if os.path.exists(dst):
         raise ValueError("В этой папке уже есть файл с таким названием")
     try:
-        os.rename(d["path"], dst)
+        os.rename(checked_source(d["path"]), dst)
     except OSError as exc:
         raise ValueError(f"Не удалось переименовать: {exc.strerror or exc}")
     index.st_update_doc(doc_id, name=name, rel=new_rel, path=dst)
@@ -610,7 +644,7 @@ def move_doc(doc_id, folder_id, **meta):
         name = unique_name(dir_abs, d["name"])
         dst = os.path.join(dir_abs, name)
         try:
-            shutil.move(d["path"], dst)
+            shutil.move(checked_source(d["path"]), dst)
         except OSError as exc:
             raise ValueError(f"Не удалось перенести: {exc.strerror or exc}")
         index.st_update_doc(doc_id, name=name, rel=_join(f["rel"], name), path=dst)

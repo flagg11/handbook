@@ -7,7 +7,7 @@ from pathlib import Path
 
 KEYS = {'HANDBOOK_' + k for k in (
     'HOST', 'PORT', 'AUTH_ENABLED', 'USER', 'PASSWORD', 'ALLOWED_HOSTS',
-    'NO_BROWSER', 'DB', 'CONFIG')} | {'TESSERACT_CMD'}
+    'NO_BROWSER', 'READ_ONLY', 'BEHIND_PROXY', 'DB', 'CONFIG')} | {'TESSERACT_CMD'}
 
 
 class ConfigError(ValueError):
@@ -88,6 +88,8 @@ class Settings:
     user: str
     password: str = field(repr=False)
     no_browser: bool
+    read_only: bool = False
+    behind_proxy: bool = False
 
     @property
     def network(self):
@@ -115,13 +117,14 @@ def load(root, environ=None):
     port = cfg.get('HANDBOOK_PORT', '').strip() or '5000'
     if not port.isdecimal() or len(port) > 5 or not 1 <= int(port) <= 65535:
         raise ConfigError('HANDBOOK_PORT: требуется число от 1 до 65535.')
+    proxy = boolean('HANDBOOK_BEHIND_PROXY', cfg.get('HANDBOOK_BEHIND_PROXY','0'))
     auth = cfg.get('HANDBOOK_AUTH_ENABLED')
     password = cfg.get('HANDBOOK_PASSWORD', '')
     user = cfg.get('HANDBOOK_USER', 'handbook' if auth is None else '').strip()
     if auth is None:
         enabled = bool(password or cfg.get('HANDBOOK_USER') or old.get('HANDBOOK_PASSWORD')
                        or local.get('HANDBOOK_PASSWORD'))
-        if not enabled and host not in ('localhost','127.0.0.1','::1'):
+        if not enabled and (proxy or host not in ('localhost','127.0.0.1','::1')):
             raise ConfigError('Для сети явно задайте HANDBOOK_AUTH_ENABLED=false или настройте вход.')
     else:
         enabled = boolean('HANDBOOK_AUTH_ENABLED', auth)
@@ -136,7 +139,8 @@ def load(root, environ=None):
         except OSError:
             pass
     result = Settings(host, int(port), allowed, enabled, user, password,
-                      boolean('HANDBOOK_NO_BROWSER', cfg.get('HANDBOOK_NO_BROWSER','0')))
+                      boolean('HANDBOOK_NO_BROWSER', cfg.get('HANDBOOK_NO_BROWSER','0')),
+                      boolean('HANDBOOK_READ_ONLY', cfg.get('HANDBOOK_READ_ONLY','0')), proxy)
     if sources and not target.exists():
         for path in sources:
             backup = root / (path.name + '.bak')

@@ -15,6 +15,7 @@ if /i "%~1"=="--no-run" set "NORUN=1"
 
 if not exist "app.py" goto noproject
 if not exist "requirements.txt" goto noproject
+if not exist "constraints-win313.txt" goto noproject
 
 echo [1/4] Looking for Python 3.10 or newer...
 set "PY="
@@ -61,11 +62,22 @@ if errorlevel 1 goto badvenv
 echo.
 
 fc /b requirements.txt ".venv\requirements.installed" >nul 2>&1
+if errorlevel 1 goto installpackages
+fc /b constraints-win313.txt ".venv\constraints.installed" >nul 2>&1
+if errorlevel 1 goto installpackages
+rem Verify direct requirements as well. pip check alone misses absent top-level packages.
+".venv\Scripts\python.exe" -m pip install --dry-run --no-index --quiet --report - -r requirements.txt 2>nul | ".venv\Scripts\python.exe" -c "import json,sys; sys.exit(bool(json.load(sys.stdin)['install']))" 2>nul
+if errorlevel 1 goto installpackages
+".venv\Scripts\python.exe" -m pip check >nul 2>&1
 if not errorlevel 1 goto depsok
+:installpackages
 echo [3/4] Installing packages, this may take a few minutes...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul 2>&1
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto pipfail
+".venv\Scripts\python.exe" -m pip check
+if errorlevel 1 goto pipfail
+copy /y constraints-win313.txt ".venv\constraints.installed" >nul
 copy /y requirements.txt ".venv\requirements.installed" >nul
 goto depsdone
 :depsok
@@ -98,7 +110,7 @@ call "%~dp0run.bat"
 goto done
 
 :noproject
-echo app.py and requirements.txt are not next to this script.
+echo Expected app.py, requirements.txt and constraints-win313.txt next to this script.
 echo Put setup.bat and run.bat into the Handbook project root.
 goto fail
 
@@ -122,7 +134,7 @@ goto fail
 
 :fail
 echo.
-pause
+if "%NORUN%"=="0" pause
 exit /b 1
 
 :done

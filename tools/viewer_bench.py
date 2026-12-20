@@ -14,13 +14,14 @@ import app as hb
 import pymupdf
 import docx
 
-hb.UPLOAD_DIR = str(base/'uploads')
+hb.UPLOAD_DIR = str(base)
 hb.PAGES_DIR, hb.FIGS_DIR, hb.CONV_DIR = [str(base/k) for k in ('pages','figs','conv')]
 hb.index.init_db()
 hb.index.seed_folders(hb.classify.FOLDER_TREE)
 hb.storage.save(configured=True, mode='demo')
 hb._booted = True
 client = hb.app.test_client()
+client.environ_base["HTTP_X_HANDBOOK_REQUEST"] = "1"
 
 def add(key, path):
     hb.index.add_document(key, hb.index.INBOX, path.name, str(path), path.stat().st_size, 'Test')

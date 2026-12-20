@@ -22,6 +22,7 @@ index.seed_folders(classify.FOLDER_TREE)
 hb.storage.configured = lambda: True
 hb.storage.active = lambda: False
 c = hb.app.test_client()
+c.environ_base["HTTP_X_HANDBOOK_REQUEST"] = "1"
 fails = []
 
 
