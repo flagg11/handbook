@@ -25,11 +25,12 @@ let browser;
 before(async () => { browser = await chromium.launch({channel:process.env.HANDBOOK_TEST_BROWSER || undefined}); });
 after(async () => { await browser?.close(); });
 
-async function setup(t, {document = {}, readOnly = false, suggest} = {}) {
+async function setup(t, {document = {}, otherDocs = [], readOnly = false, suggest, mode = 'confirm'} = {}) {
   const page = await browser.newPage();
   const doc = {id:'night-xlsx', name:'Сводка за ночь 20.12.2026.xlsx', kind:'xlsx', book:true,
     status:'indexed', pages:2, warnings:[], auto:true, needs_review:true, confidence:.65,
     folder:'inbox', reason:'Подходят несколько папок', ...document};
+  const docs = [doc, ...otherDocs.map((data, i) => ({...doc, id:'extra-'+i, name:'Файл '+i+'.xlsx', ...data}))];
   const errors = [], changes = [], reads = [];
   page.setDefaultTimeout(5000);
   page.on('pageerror', e => errors.push(e.message));
@@ -41,10 +42,19 @@ async function setup(t, {document = {}, readOnly = false, suggest} = {}) {
     if (pathname.startsWith('/static/')) return route.fulfill({path:path.join(root, pathname)});
     if (req.method() !== 'GET') changes.push([req.method(), pathname, req.postDataJSON()]);
     switch (pathname) {
-      case '/api/config': return reply({configured:true, mode:'demo', auto_sort:true, read_only:readOnly});
-      case '/api/folders': return reply(folders.map(f => ({...f, total:Number(f.id === doc.folder)})));
-      case '/api/uploads': return reply([doc]);
-      case '/api/status': return reply({documents:1});
+      case '/api/config': return reply({configured:true, mode:'demo', auto_sort:true, sort_mode:mode, read_only:readOnly});
+      case '/api/autosort/preview': return reply({mode,items:[
+        {id:doc.id, name:doc.name, token:'a'.repeat(64), path:candidates[0].path, reason:candidates[0].reason},
+        {id:'second', name:'Файл 2.pdf', token:'b'.repeat(64), path:'Рапорта', reason:'Название'},
+        {id:'third', name:'Без подписи.pdf', token:null, path:'', reason:'Нет подходящих папок'}]});
+      case '/api/autosort/inbox': return reply({moved:1, left:2, skipped:0});
+      case '/api/autosort/rules': return reply({rules:[], targets:[{id:'night',path:candidates[0].path}],formats:['xlsx','pdf']});
+      case '/api/autosort/quality': return reply({eligible:3, tested:2, totals:{exact:1,parent:0,left:0,wrong:1},
+        trials:[{outcome:'wrong',name:'Ошибка.pdf',expected:'Акты',predicted:'Счета',reason:'Имя файла'},
+          {outcome:'exact',name:'Верно.pdf',expected:'Акты',predicted:'Акты',reason:'Заголовок'}]});
+      case '/api/folders': return reply(folders.map(f => ({...f, total:docs.filter(d => d.folder === f.id).length})));
+      case '/api/uploads': return reply(docs);
+      case '/api/status': return reply({documents:docs.length});
       case '/api/docs/night-xlsx/suggestions':
         reads.push(req.method());
         return suggest ? suggest(route) : reply({folder:doc.folder, review:doc.needs_review, reason:doc.reason, candidates});
@@ -59,6 +69,56 @@ async function setup(t, {document = {}, readOnly = false, suggest} = {}) {
   await page.locator('[data-doc="night-xlsx"]').waitFor();
   return {page, changes, reads};
 }
+
+test('review count follows the visible list, folder filters and library overview', async t => {
+  const otherDocs = [
+    ...Array.from({length:13}, (_, i) => ({needs_review:i<9, edited:i===1 || i===9})),
+    ...Array.from({length:22}, () => ({folder:'acts', edited:true})),
+  ];
+  const {page} = await setup(t, {otherDocs});
+  const info = page.locator('#toolbarInfo');
+  const review = info.locator('span.chip-warn');
+  assert.match(await info.innerText(), /файлов: 14/);
+  assert.equal(await review.innerText(), 'На проверку · 10');
+  await page.locator('.folder-item[data-id="root"]').click();
+  assert.match(await info.innerText(), /всего файлов: 36/);
+  assert.equal(await review.innerText(), 'На проверку · 32');
+  await page.locator('.folder-item[data-id="inbox"]').click();
+  await page.locator('#filterBtn').click();
+  await page.locator('.filter-panel [name="edited"]').selectOption('yes');
+  await page.getByRole('button', {name:'Применить'}).click();
+  assert.match(await info.innerText(), /файлов: 2/);
+  assert.equal(await review.innerText(), 'На проверку · 1');
+  await page.locator('.folder-item[data-id="root"]').click();
+  assert.match(await info.innerText(), /файлов: 24/);
+  assert.equal(await review.innerText(), 'На проверку · 23');
+  await page.locator('.folder-item[data-id="other"]').click();
+  assert.equal(await review.count(), 0);
+});
+
+test('fresh matches replace the old Inbox explanation without moving the document', async t => {
+  const {page, changes} = await setup(t, {
+    document:{reason:'Недостаточно совпадений для переноса в «Акты»'},
+    suggest:route => route.fulfill({json:{folder:'night', review:false, reason:candidates[0].reason,
+      candidates:[candidates[0]]}}),
+  });
+  await page.locator('[data-review]').click();
+  await page.locator('.sort-suggestions button').waitFor();
+  assert.doesNotMatch(await page.locator('.dialog').innerText(), /Недостаточно совпадений/);
+  assert.equal(await page.locator('.sort-suggestions small').innerText(), candidates[0].reason);
+  assert.deepEqual(changes, []);
+});
+
+test('a failed attempt to move the original remains visible next to current suggestions', async t => {
+  const reason = 'Не удалось перенести файл на диске';
+  const {page} = await setup(t, {
+    document:{reason, confidence:0},
+    suggest:route => route.fulfill({json:{folder:'night', review:false, reason:candidates[0].reason, candidates}}),
+  });
+  await page.locator('[data-review]').click();
+  await page.locator('.sort-suggestions button').first().waitFor();
+  assert.ok((await page.locator('.sort-reason').innerText()).includes(reason));
+});
 
 test('review shows three explained paths, moves only after confirmation and supports undo', async t => {
   const {page, changes, reads} = await setup(t);
@@ -181,4 +241,80 @@ test('read-only mode only shows a plain reason, without move actions or requests
   await page.locator('.file-row[data-doc]').click({button:'right'});
   assert.equal(await page.getByRole('menuitem', {name:'Переместить', exact:true}).count(), 0);
   assert.deepEqual([reads, changes], [[], []]);
+});
+
+async function showFiling(page) {
+  await page.locator('#folderMore').click();
+  await page.locator('#sortInboxBtn').click();
+  await page.locator('.filing-item').first().waitFor();
+  return page.locator('dialog.filing');
+}
+
+test('preview never writes on opening, cancelling or deselecting a file', async t => {
+  const {page, changes} = await setup(t);
+  const panel = await showFiling(page);
+  assert.equal(await panel.locator('.filing-item').count(), 3);
+  assert.equal(await panel.locator('.filing-item input').count(), 2);
+  assert.match(await panel.innerText(), /Сводки \/ Ночные/);
+  await page.keyboard.press('Escape');
+  await showFiling(page);
+  await panel.locator('.filing-all input').uncheck();
+  assert.ok(await panel.locator('footer .filing-primary').isDisabled());
+  await panel.locator('.filing-item input').first().check();
+  assert.deepEqual(changes, []);
+  await panel.locator('footer .filing-primary').click();
+  await panel.waitFor({state:'detached'});
+  assert.deepEqual(changes, [['POST','/api/autosort/inbox',{selected:{'night-xlsx':'a'.repeat(64)}}]]);
+});
+
+test('rule fields, quality details and narrow viewport', async t => {
+  const {page, changes} = await setup(t);
+  const panel = await showFiling(page);
+  await page.setViewportSize({width:375,height:720});
+  for (const key of ['preview','quality','rules']) {
+    await panel.locator('[data-view="'+key+'"]').click();
+    if (key === 'quality') {
+      await panel.getByText('Ошибка.pdf').waitFor();
+      await panel.getByRole('button',{name:'Точно · 1'}).click();
+      await panel.getByText('Верно.pdf').waitFor();
+    }
+    if (key === 'rules') await panel.locator('[name=prefix]').waitFor();
+    assert.ok(await panel.evaluate(n=>n.scrollWidth<=n.clientWidth && n.getBoundingClientRect().right<=innerWidth));
+  }
+  assert.deepEqual(changes, []);
+  await panel.locator('[name=prefix]').fill('Сводка');
+  await panel.locator('[name=sheet]').fill('Смена');
+  await panel.locator('[name=format]').selectOption('xlsx');
+  await panel.locator('[name=folder]').selectOption('night');
+  await panel.getByText('Сохранить правила').click();
+  await panel.getByText(/Правила сохранены/).waitFor();
+  assert.deepEqual(changes, [['PUT','/api/autosort/rules',{rules:[
+    {enabled:true, prefix:'Сводка',contains:'',text:'',sheet:'Смена',format:'xlsx',folder:'night'}]}]]);
+});
+
+test('suggestions mode and read-only never offer a group move', async t => {
+  for (const readOnly of [false, true]) {
+    const {page,changes} = await setup(t,{mode:readOnly?'auto':'suggest', readOnly});
+    await page.getByRole('button',{name:'Инструменты',exact:true}).click();
+    await page.getByRole('button',{name:'Автосортировка',exact:true}).click();
+    await page.locator('.filing-item').first().waitFor();
+    assert.equal(await page.locator('.filing-primary').count(),0);
+    assert.equal(await page.locator('.filing-item button').count(),readOnly?0:3);
+    await page.locator('.filing [data-view=rules]').click();
+    await page.locator('.filing-body p').first().waitFor();
+    assert.equal(await page.locator('.filing footer button').count(),readOnly?0:2);
+    assert.deepEqual(changes,[]);
+  }
+});
+
+test('settings preserve a selectable approval mode', async t => {
+  const {page,changes}=await setup(t);
+  await page.locator('#settingsBtn').click();
+  const mode=page.locator('#stAuto');
+  assert.equal(await mode.inputValue(),'confirm');
+  await mode.selectOption('suggest');
+  await page.locator('.dialog [data-x=ok]').click();
+  await page.locator('#stAuto').waitFor({state:'detached'});
+  assert.equal(changes[0][2].sort_mode,'suggest');
+  assert.equal(changes[0][2].auto_sort,true);
 });

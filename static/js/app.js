@@ -166,7 +166,15 @@ async function suggestFolders(dlg, doc, bind, signal) {
   try {
     const data = await api('GET', `/api/docs/${encodeURIComponent(doc.id)}/suggestions`, undefined, signal);
     if (signal.aborted) return;
-    if (!doc.reason && data.review && data.reason) reason.append(data.reason);
+    if (doc.folder === INBOX) {
+      // После ручных переносов причины и список предложений могут измениться.
+      // Нулевая оценка также бывает при ошибке переноса оригинала.
+      if (doc.needs_review && doc.confidence === 0 && doc.reason && doc.reason !== data.reason) {
+        reason.replaceChildren(el('strong', { text: 'При последней попытке' }), doc.reason);
+      } else {
+        reason.textContent = data.review ? data.reason || '' : '';
+      }
+    }
     const folders = fById();
     const seen = new Set([INBOX, doc.folder]);
     box.replaceChildren();
@@ -332,9 +340,8 @@ function navigate(id) {
   render();
 }
 
-async function distributeInbox() {
-    try { const r = await api('POST', '/api/autosort/inbox'); await refresh({ quiet: true }); toast(`Распределено: ${r.moved}, осталось во «Входящих»: ${r.left}`); }
-    catch (e) { toast(e.message, true); }
+function distributeInbox() {
+  openFiling({api, el, state, refresh, toast, moveDocDialog});
 }
 
 function createFolderActions() {
@@ -423,12 +430,14 @@ function renderMain() {
   let subs = att ? [] : childrenOf(state.cur === ROOT ? null : state.cur);
   let docs = att ? state.docs.filter(needsAttention) : (state.cur === ROOT ? [] : docsIn(state.cur));
   ({subs, docs} = fileFilters.list(subs, docs, att));
-  const review = state.docs.filter((d) => d.needs_review).length;
+  const wholeLibrary = state.cur === ROOT && !att && !fileFilters.hasFilters();
+  const counted = wholeLibrary ? state.docs : docs;
+  const review = counted.filter((d) => d.needs_review).length;
   const info = $('#toolbarInfo'), queue = $('#queueStatus'), warning = $('#diskAlert');
   info.replaceChildren();
-  info.append(`Папок: ${subs.length} · файлов: ${docs.length}`);
+  info.append(`Папок: ${subs.length} · ${wholeLibrary ? 'всего файлов' : 'файлов'}: ${counted.length}`);
   info.append(queue, warning);
-  if (review) info.appendChild(el('span', { class: 'chip chip-warn', title: 'Файлы, которые автосортировка не смогла уверенно определить' }, `требуют проверки: ${review}`));
+  if (review) info.appendChild(el('span', { class: 'chip chip-warn', title: 'Файлы, для которых нужно проверить выбор папки' }, `На проверку · ${review}`));
   const nAtt = state.docs.filter(needsAttention).length;
   if (nAtt || att) {
     const b = el('button', { class: 'chip chip-warn', type: 'button', title: 'Файлы, у которых срок действия или пересмотр истекли либо скоро истекут' },
@@ -2322,8 +2331,14 @@ function applyBrand() {
 }
 
 function autoSortHint(storage) {
-  const source = storage ? 'Переносит файлы из «Входящих» в папки хранилища.' : 'Распределяет загруженные файлы по папкам.';
-  return `${source} Учитывает названия папок, имена и содержимое файлов в них. Спорные случаи отмечает для проверки.`;
+  const source = storage ? 'Для новых файлов во «Входящих».' : 'Для новых загрузок.';
+  return source + ' Автоматический режим переносит оригиналы. В режиме подтверждения доступен групповой перенос, с подсказками папку выбирают для каждого файла.';
+}
+
+function sortSelect(id, mode) {
+  const modes = [['off','Выключена'],['suggest','Только подсказки'],['confirm','С подтверждением'],['auto','Автоматически']];
+  return '<select aria-label="Автосортировка" id="' + id + '">' +
+    modes.map(([key,label]) => '<option value="' + key + '"' + (key === mode ? ' selected' : '') + '>' + label + '</option>').join('') + '</select>';
 }
 
 function runWizard() {
@@ -2436,8 +2451,7 @@ function runWizard() {
       const body = el('div', {});
       const opt = (title, hint, ctrl) => `<div class="wiz-opt"><div class="o-txt"><b>${title}</b><small>${hint}</small></div>${ctrl}</div>`;
       body.innerHTML =
-        opt('Автосортировка', autoSortHint(st),
-          `<label class="switch"><input type="checkbox" id="wzAuto" ${W.auto_sort ? 'checked' : ''}></label>`) +
+        opt('Автосортировка', autoSortHint(st), sortSelect('wzAuto', st ? 'confirm' : 'auto')) +
         (st ? opt('Проверять папку на изменения', 'Файлы, добавленные, перенесённые или удалённые снаружи (в проводнике, через синхронизацию), подхватываются сами.',
           `<select id="wzScan">${[[10, 'каждые 10 секунд'], [30, 'каждые 30 секунд'], [300, 'каждые 5 минут'], [0, 'только вручную']].map(([v, t]) => `<option value="${v}" ${W.scan_interval === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`) : '') +
         (st ? opt('Удаление через корзину', 'Удалённые в программе файлы и папки уходят в скрытую папку .handbook_trash внутри хранилища, а не стираются насовсем.',
@@ -2445,11 +2459,12 @@ function runWizard() {
       frame('Настройки', 'Всё это можно изменить позже в настройках (шестерёнка вверху).', body, {
         next: st ? 'Подключить и распознать' : 'Запустить учебный набор',
         onNext: async (err) => {
-          W.auto_sort = $('#wzAuto').checked;
+          const sortMode = $('#wzAuto').value;
+          W.auto_sort = sortMode !== 'off';
           if (st) { W.scan_interval = +$('#wzScan').value; W.trash = $('#wzTrash').checked; }
           W.ocr = true;
           try {
-            state.cfg = await api('POST', '/api/setup', { mode: W.mode, app_name: W.name, root: W.root, auto_sort: W.auto_sort, scan_interval: W.scan_interval, ocr: W.ocr, trash: W.trash });
+            state.cfg = await api('POST', '/api/setup', { mode: W.mode, app_name: W.name, root: W.root, auto_sort: W.auto_sort, sort_mode: W.auto_sort ? sortMode : 'confirm', scan_interval: W.scan_interval, ocr: W.ocr, trash: W.trash });
             ov.remove();
             resolve();
           } catch (e) { err.textContent = e.message; }
@@ -2473,8 +2488,7 @@ async function openSettings() {
   const body = `<label class="fld" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--fg-muted);margin-bottom:8px">Название
       <input class="dlg-input" id="stName" maxlength="40" value="${esc(c.app_name)}"></label>
     <div class="set-info">${st ? (c.local ? 'Подключена папка: <b>' + esc(c.root) + '</b>' : 'Подключена папка на сервере') : 'Учебный набор документов'}</div>` +
-    row('Автосортировка', autoSortHint(st),
-      `<label class="switch"><input type="checkbox" id="stAuto" ${c.auto_sort ? 'checked' : ''}></label>`) +
+    row('Автосортировка', autoSortHint(st), sortSelect('stAuto', c.auto_sort ? (c.sort_mode || 'auto') : 'off')) +
     (st ? row('Проверка изменений', 'Как часто смотреть, что изменилось в папке снаружи.',
       `<select id="stScan">${[[10, '10 секунд'], [30, '30 секунд'], [300, '5 минут'], [0, 'вручную']].map(([v, t]) => `<option value="${v}" ${c.scan_interval === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`) : '') +
     row('Распознавание сканов', ocrOk ? 'Действует на файлы, которые обрабатываются дальше. Уже разобранные файлы можно перераспознать в просмотрщике.' : 'Tesseract не найден: сканы остаются картинками и в поиск не попадают.',
@@ -2501,7 +2515,8 @@ async function openSettings() {
       };
     },
     validate: async (d) => {
-      const payload = { app_name: $('#stName', d).value, auto_sort: $('#stAuto', d).checked };
+      const sortMode = $('#stAuto', d).value;
+      const payload = { app_name: $('#stName', d).value, auto_sort: sortMode !== 'off', sort_mode: sortMode === 'off' ? 'confirm' : sortMode };
       if (!$('#stOcr', d).disabled) payload.ocr = $('#stOcr', d).checked;
       if (st) { payload.scan_interval = +$('#stScan', d).value; payload.trash = $('#stTrash', d).checked; }
       try { state.cfg = await api('PATCH', '/api/config', payload); } catch (e) { return e.message; }
@@ -2562,6 +2577,7 @@ async function init() {
   desk.start();
 }
 const desk=createWorkspace({seamlessCopy,libraryActions:{
+    filing:distributeInbox,
     hasBasket:()=>printDesk.hasBasket(),print:()=>printDesk.basket(),notes:()=>library.notes(),trash:()=>library.trash(),shortcuts:()=>library.shortcuts()
   },$,el,esc,store,api,toast,state,current:()=>V,open:openViewer,close:closeViewer,refresh,search:searchInput,
   position:()=>{

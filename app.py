@@ -27,6 +27,7 @@ import intelligence as intel
 import sheets
 import document_formats as formats
 import classify
+import routing_rules
 import docparse
 import viewer_cache
 import docxconv
@@ -39,7 +40,7 @@ import print_service
 import tableview
 import trash
 
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 SAMPLES_DIR = os.path.join(BASE_DIR, "samples")
@@ -206,16 +207,30 @@ def _error(message, status=400):
 
 
 # обработка
-def autosort(doc_id, *, catalog=None, inbox_only=False):
+def _sort_token(doc, decision, catalog):
+    dest = decision["folder"]
+    fields = [doc["id"], doc["name"], doc["sha256"], dest, index.folder_path(dest, catalog.folders)]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def autosort(doc_id, *, catalog=None, inbox_only=False, expected=None):
     before = index.get_document(doc_id)
     if not before or before["status"] != "indexed" or (inbox_only and before["folder"] != index.INBOX):
         return None
     decision = classify.classify_document(doc_id, catalog=catalog)
+    if expected is not None and (decision["review"] or decision["folder"] == index.INBOX
+                                 or _sort_token(before, decision, catalog) != expected):
+        return None
     with storage._sync_lock:
         # Пока шло сравнение, пользователь мог сам переместить или изменить файл.
         current = index.get_document(doc_id)
         if not current or any(current[k] != before[k] for k in ("folder", "name", "status", "sha256", "path")):
             return None
+        mode = storage.load()["sort_mode"]
+        if mode == "suggest" or (mode != "auto" and expected is None):
+            if expected is not None or current["folder"] != index.INBOX:
+                return None
+            decision = dict(decision, folder=index.INBOX, review=True)
         if current["folder"] != index.INBOX and decision["folder"] in (index.INBOX, current["folder"]):
             return decision
         physical = storage.active() and current["folder"] != decision["folder"]
@@ -696,6 +711,8 @@ def doc_suggestions(doc_id):
 
 @app.route("/api/docs/<doc_id>/autosort", methods=["POST"])
 def doc_autosort(doc_id):
+    if storage.load()["sort_mode"] != "auto":
+        return _error("Выберите папку вручную или подтвердите перенос в предпросмотре", 409)
     doc = index.get_document(doc_id)
     if doc is None:
         return _error("Файл не найден", 404)
@@ -707,19 +724,77 @@ def doc_autosort(doc_id):
     return jsonify({"doc": doc_to_json(index.get_document(doc_id)), "decision": decision})
 
 
+@app.route("/api/autosort/rules", methods=["GET", "PUT"])
+def sort_rules():
+    rows = index.list_folders()
+    skipped = set(index.descendants(index.INBOX, rows))
+    folders = {f["id"]: f for f in rows if not f["system"] and f["id"] not in skipped}
+    if request.method == "PUT":
+        try:
+            data = request.get_json(silent=True) or {}
+            rules = routing_rules.save(data.get("rules"), folders, ALLOWED_EXTENSIONS)
+        except ValueError as exc:
+            return _error(str(exc))
+    else:
+        with index.connect() as con:
+            rules = routing_rules.load(con)
+    return jsonify(rules=rules, targets=[dict(id=k, path=index.folder_path(k, folders)) for k in folders],
+                   formats=sorted(ALLOWED_EXTENSIONS))
+
+
+@app.get("/api/autosort/quality")
+def sort_quality():
+    return jsonify(classify.quality())
+
+
+def _inbox():
+    return [d for d in index.list_documents() if d["folder"] == index.INBOX
+            and d["status"] == "indexed" and not d.get("superseded_by")]
+
+
+@app.get("/api/autosort/preview")
+def sort_preview():
+    catalog = classify.build_catalog()
+    items = []
+    for doc in _inbox():
+        try:
+            decision = classify.classify_document(doc["id"], catalog=catalog)
+        except LookupError:
+            continue
+        dest = decision["folder"]
+        ready = dest != index.INBOX and not decision["review"]
+        items.append(dict(id=doc["id"], name=doc["name"], reason=decision["reason"],
+                          path=index.folder_path(dest, catalog.folders) if ready else "",
+                          token=_sort_token(doc, decision, catalog) if ready else None))
+    return jsonify(items=items, mode=storage.load()["sort_mode"])
+
+
 @app.route("/api/autosort/inbox", methods=["POST"])
 def inbox_autosort():
     moved = left = 0
-    pending = [d["id"] for d in index.list_documents() if d["folder"] == index.INBOX and d["status"] == "indexed"]
+    data = request.get_json(silent=True) if request.is_json else (None if request.data else {})
+    if not isinstance(data, dict) or set(data) - {"selected"}:
+        return _error("Неверный список документов")
+    selected = data.get("selected")
+    if "selected" in data and (not isinstance(selected, dict) or
+            any(not isinstance(token, str) or len(token) != 64 for token in selected.values())):
+        return _error("Обновите предпросмотр и выберите файлы")
+    mode = storage.load()["sort_mode"]
+    if mode == "suggest" or (mode != "auto" and selected is None):
+        return _error("В этом режиме требуется ручной выбор или подтверждение", 409)
+    pending = [d["id"] for d in _inbox() if selected is None or d["id"] in selected]
     catalog = classify.build_catalog() if pending else None
     for key in pending:
-        decision = autosort(key, catalog=catalog, inbox_only=True)
+        decision = autosort(key, catalog=catalog, inbox_only=True,
+                            expected=selected[key] if selected is not None else None)
         if decision is None:
             continue
         if decision["folder"] == index.INBOX:
             left += 1
         else:
             moved += 1
+    if selected is not None:
+        return jsonify(moved=moved, left=len(_inbox()), skipped=len(selected) - moved)
     return jsonify({"moved": moved, "left": left})
 
 
@@ -1033,7 +1108,8 @@ def config_to_json():
     cfg = storage.load()
     return {"version": VERSION, "configured": cfg["configured"], "mode": cfg["mode"], "app_name": cfg["app_name"], "root": cfg["root"] if _local_client() else "",
             "read_only": CONFIG.read_only, "local": _local_client(),
-            "auto_sort": cfg["auto_sort"], "inbox_name": cfg["inbox_name"], "scan_interval": cfg["scan_interval"],
+            "auto_sort": cfg["auto_sort"], "sort_mode": cfg["sort_mode"],
+            "inbox_name": cfg["inbox_name"], "scan_interval": cfg["scan_interval"],
             "ocr": cfg["ocr"], "trash": cfg["trash"], "ocr_available": _ocr_summary()}
 
 
@@ -1119,6 +1195,7 @@ def setup():
             shutil.rmtree(d, ignore_errors=True)
         classify.clear()
     settings.setdefault("app_name", storage.DEFAULTS["app_name"])
+    settings.setdefault("sort_mode", "auto" if mode == "demo" else "confirm")
     if mode == "demo":
         settings.setdefault("auto_sort", True)
     _active_mode = None

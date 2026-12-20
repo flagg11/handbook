@@ -24,7 +24,7 @@ SETTLE_SECONDS = 2.0  # файл только что менялся, возмо�
 
 DEFAULTS = {
     "configured": False, "mode": "", "app_name": "Хранилище документов", "root": "",
-    "auto_sort": False, "inbox_name": "Входящие", "scan_interval": 30, "ocr": True, "trash": True,
+    "auto_sort": False, "sort_mode": "auto", "inbox_name": "Входящие", "scan_interval": 30, "ocr": True, "trash": True,
 }
 
 _cfg_lock = threading.Lock()
@@ -85,6 +85,10 @@ def active():
 
 def clean_settings(data):
     out = {}
+    if "sort_mode" in data:
+        if data["sort_mode"] not in ("auto", "confirm", "suggest"):
+            raise ValueError("Неизвестный режим автосортировки")
+        out["sort_mode"] = data["sort_mode"]
     if "app_name" in data:
         name = " ".join(str(data["app_name"] or "").split())
         if not name:

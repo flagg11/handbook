@@ -198,6 +198,7 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     // The library sidebar already exposes notes and trash on wide screens.
     const sidebarVisible=()=>!v && !!$('#myNotes').getClientRects().length;
     const actions=[];
+    actions.push(button('Автосортировка',()=>{m.close();libraryActions.filing();}));
     if(libraryActions.hasBasket())actions.push(button('Комплект печати',()=>{m.close();libraryActions.print();}));
     if(!sidebarVisible()){
       actions.push(button('Мои заметки',()=>{m.close();libraryActions.notes();}));

@@ -1,0 +1,30 @@
+.workbox.filing[open] {display:flex;flex-direction:column;width:min(820px,96vw);max-height:88dvh;font-size:14px;overflow:hidden}
+.filing header button {font-size:13px}
+.filing nav,.filing footer,.filing-controls,.filing-filters {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.filing nav {border-bottom:1px solid var(--border);padding-bottom:10px}
+.filing .filing-message:empty,.filing footer:empty {display:none}
+.filing .filing-message {color:var(--fg-muted);padding:10px 0}
+.filing-body {min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px 8px 0 0}
+.filing footer,.filing-controls {justify-content:space-between}
+.filing footer {border-top:1px solid var(--border);padding-top:12px}
+.filing button.filing-primary {background:var(--accent);color:var(--accent-fg);padding:9px 16px}
+.filing button:disabled {opacity:.55;cursor:default}
+.filing input[type=checkbox] {width:17px;height:17px;vertical-align:middle;accent-color:var(--accent)}
+.filing .filing-note {color:var(--fg-muted);font-size:13px;line-height:1.45}
+.filing-item {display:flex;gap:12px;align-items:baseline;border-top:1px solid var(--border);padding:12px 0}
+.filing-info {flex:1;min-width:0}
+.filing-item button,.filing-item input {flex:none}
+.filing-path {color:var(--accent);margin-top:3px}
+.filing-warn {color:var(--warn-fg,var(--fg-muted))}
+.filing-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 18px}
+.filing-grid label {font-size:13px;color:var(--fg-muted);margin:0}
+.filing .filing-grid input:not([type=checkbox]),.filing .filing-grid select {display:block;width:100%;max-width:100%;margin:4px 0 0}
+@media(max-width:560px){
+  .workbox.filing {padding:0 14px 14px}
+  .filing-grid {grid-template-columns:1fr}
+  .filing-item {flex-wrap:wrap;gap:6px}
+  .filing-item button {margin-left:auto}
+  .filing-info {min-width:70%}
+  .filing nav {gap:0}
+  .filing nav button {padding:6px}
+}

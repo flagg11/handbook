@@ -1,4 +1,4 @@
-"""End-to-end autosort checks on real XLSX files in a temporary storage library."""
+"""Autosort checks on XLSX files and synthetic document fragments in disposable storage."""
 import sys
 import tempfile
 import unittest
@@ -83,6 +83,109 @@ class AutosortTests(unittest.TestCase):
         hb.jobs.publish(db.get_document(key), hb.sheets.parse(str(path)), hb._sha256_file(path))
         self.addCleanup(hb.classify.forget, key)
         return key
+
+    def indexed_docx(self, name, text, folder=db.INBOX):
+        """Only the index is read when suggesting destinations for a parsed file."""
+        key = "s-" + uuid4().hex[:12]
+        path = self.root / db.get_folder(folder)["rel"] / (name + ".docx")
+        db.add_document(key, folder, path.name, str(path), len(text), "Test")
+        parsed = hb.docparse.ParseResult(pages=[hb.docparse.Page(1, "text")],
+            chunks=[hb.docparse.Chunk(None, None, "", 1, 1, text, "text")])
+        hb.jobs.publish(db.get_document(key), parsed, key)
+        self.addCleanup(hb.classify.forget, key)
+        return key
+
+    def chronicle_folders(self):
+        night = self.folder("Ночные сводки")
+        acts = self.folder("акты по хроникам")
+        case = self.folder("Хроника 8124 от 12.06.2026 Лунобережная", acts)
+        reports = self.folder("рапорта")
+        for name, station in (("23.Акт_Хр.№815.ЛДМ АЛ", "Клёновый берег"),
+                              ("31.Акт_по_Хр_№4400 МЛ", "Медовый мост"),
+                              ("67.Акт_ №9127.Золотые ворота", "Золотые ворота"),
+                              ("03.Хроника_№4571 от 19.11.2025", "Дальний луг")):
+            self.indexed_docx(name, "Комиссия рассмотрела материалы по случаю задержки движения "
+                              f"поездов на станции {station}. После осмотра рельсовой цепи сняты ограничения.", acts)
+        return night, acts, case, reports
+
+    def test_numbered_acts_and_chronicles_belong_in_the_parent_folder(self):
+        _, acts, _, _ = self.chronicle_folders()
+        for name, station in (("62.Акт_ №8025.Северный сад МЛ", "Северный сад"),
+                              ("18.Акт_по_Хр_№7253_ЦП ЛДМ (Sample)", "Сиреневый бор"),
+                              ("04.Хроника_№ 6831 от 10.02.2026", "Янтарная роща"),
+                              ("03.АЛ Лесоречная Хр_№8412", "Лесоречная")):
+            with self.subTest(name=name):
+                key = self.indexed_docx(name, "Комиссия рассмотрела материалы по случаю задержки движения "
+                                        f"поездов на станции {station}. После ремонта светофора восстановлено питание.")
+                result = hb.classify.classify_document(key)
+                self.assertEqual(result["folder"], acts, result)
+                self.assertFalse(result["review"])
+                self.assertEqual(result["candidates"][0]["folder"], acts)
+                self.assertTrue(result["candidates"][0]["reason"])
+
+    def test_another_chronicle_number_cannot_use_an_identical_form_as_proof(self):
+        _, acts, case, _ = self.chronicle_folders()
+        form = ("Комиссия рассмотрела материалы по случаю задержки движения поездов на станции. "
+                "После ремонта светофора восстановлено питание.")
+        self.indexed_docx("Акт по хронике №8124 Лунобережная", form, case)
+        key = self.indexed_docx("31.Акт_по_Хр_№3859 АЛ", form)
+        result = hb.classify.classify_document(key)
+        self.assertEqual(result["folder"], acts, result)
+
+    def test_chronicle_does_not_absorb_unrelated_files(self):
+        night, _, _, reports = self.chronicle_folders()
+        incoming = [
+            (self.book("Сводка за ночь 20.12.2026"), night),
+            (self.indexed_docx("Рапорт о проверке акта по хронике №8412", "Рапорт начальнику смены"), reports),
+            (self.indexed_docx("Документ1", "Комиссия рассмотрела материалы по случаю задержки движения "
+                               "поездов. Список пассажиров для передачи в управление."), db.INBOX),
+            (self.indexed_docx("План хранения ХР", "Описание резервного хранилища"), db.INBOX),
+            (self.indexed_docx("Акт приёмки мебели", "Акт приёмки мебели по договору поставки"), db.INBOX),
+            (self.indexed_docx("Акт №651 приёмки мебели", "Сведения о поставке товара"), db.INBOX),
+        ]
+        for key, expected in incoming:
+            with self.subTest(name=db.get_document(key)["name"]):
+                result = hb.classify.classify_document(key)
+                self.assertEqual(result["folder"], expected, result)
+
+    def test_chronicle_id_and_act_subject_delimit_competing_folders(self):
+        night, acts, case, _ = self.chronicle_folders()
+        self.folder("Акты")
+        self.folder("Сводки")
+        acceptance = self.folder("Акты приёмки")
+        for name, expected in (("04.Хроника №8124 от 12.06.2026 Лунобережная", case),
+                               ("12.Акт_Хр.№9352", acts),
+                               ("Сводка за ночь 20.12.2026", night),
+                               ("Акт №651 приёмки мебели", acceptance),
+                               ("62.Акт приёмки материалов №8025", acceptance)):
+            with self.subTest(name=name):
+                key = self.indexed_docx(name, "Утверждено начальником службы")
+                result = hb.classify.classify_document(key)
+                self.assertEqual(result["folder"], expected, result)
+
+    def test_one_numbered_example_and_partial_text_support_the_same_destination(self):
+        acts = self.folder("Акты по хроникам")
+        self.folder("Хроника 1056 от 01.04.2026", acts)
+        self.indexed_docx("03.Акт_Хр.№1987.Южный парк", "Комиссия рассмотрела случай задержки движения. "
+                          "Сняты ограничения на движение поездов после восстановления питания.", acts)
+        key = self.indexed_docx("21.Лесная Хр_№2457", "Комиссия рассмотрела случай задержки движения. "
+                                 "После осмотра пути и проверки сигналов восстановлено движение поездов.")
+        result = self.client.get(f"/api/docs/{key}/suggestions").get_json()
+        self.assertEqual(result["folder"], acts, result)
+        self.assertFalse(result["review"])
+        self.assertIn("похожий текст", result["reason"])
+        self.assertEqual(db.get_document(key)["folder"], db.INBOX)
+
+    def test_identical_series_with_different_document_numbers_stay_separate(self):
+        parent = self.folder("Акты по хроникам")
+        child = self.folder("Хроника №7082", parent)
+        for number in (4035, 4036):
+            self.indexed_docx(f"Хроника №{number}", "Уведомление", parent)
+        for number, expected in ((7082, child), (7083, parent)):
+            with self.subTest(number=number):
+                key = self.indexed_docx(f"01.Хроника_№{number}", "Уведомление")
+                result = hb.classify.classify_document(key)
+                self.assertEqual(result["folder"], expected, result)
 
     def test_initial_scan_and_bulk_sort_use_indexed_examples(self):
         for folder, rows in (("Север", traffic), ("Юг", staff)):

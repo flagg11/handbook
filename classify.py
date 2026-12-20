@@ -5,6 +5,8 @@ from collections import Counter
 from dataclasses import dataclass
 
 import filing
+import routing
+import routing_rules
 import searchindex as si
 
 HEAD_CHARS = 500
@@ -94,6 +96,7 @@ FOLDER_TREE = [
 
 _counts = {}  # счётчики основ слов для учебных правил
 _profiles = {}  # компактные признаки примеров только из последнего снимка
+_last_tree = None
 
 
 def forget(doc_id):
@@ -116,9 +119,12 @@ def _vector(counts, idf):
 
 
 def clear():
+    global _last_tree
+    _last_tree = None
     _counts.clear()
     _profiles.clear()
-    filing.signature.cache_clear()
+    filing.name_parts.cache_clear()
+    routing.period.cache_clear()
 
 
 @dataclass
@@ -127,19 +133,23 @@ class Catalog:
     rules: list
     examples: dict
     docs: list
+    tree: routing.Tree
+    groups: dict
+    user_rules: list
 
 
 def build_catalog():
     """Один набор примеров на весь разбор Входящих. Автоматические решения не служат примерами."""
-    global _profiles
+    global _profiles, _last_tree
     rows = si.list_folders()
     fmap = {r["id"]: r for r in rows}
     parents = {r["parent_id"] for r in rows}
     skipped = set(si.descendants(si.INBOX, rows))
     targets = [r for r in rows if not r["system"] and r["id"] not in skipped]
     rules = [r for r in targets if r["hints"]]
-    examples = {r["id"]: [] for r in targets if not r["hints"] and r["id"] not in parents}
+    examples = {r["id"]: [] for r in targets if not r["hints"] and (not rules or r["id"] not in parents)}
     docs = []
+    digests, groups = {}, {}
     previous, profiles = _profiles, {}
     with si.connect() as con:
         con.execute("BEGIN")
@@ -156,6 +166,7 @@ def build_catalog():
             if fid in skipped or fid not in fmap or fmap[fid]["system"]:
                 continue
             doc = {"id": key, "folder": fid, "name": name}
+            digests[key] = digest
             if rules:
                 docs.append(doc)
             if fmap[fid]["hints"] or (rules and fid in parents):
@@ -167,8 +178,39 @@ def build_catalog():
                 cached = version, filing.profile(con, doc)
             profiles[cache_key] = cached
             examples.setdefault(fid, []).append((key, name, bool(moved), cached[1]))
+        terms = tuple(map(tuple, con.execute("SELECT term,meaning FROM hb_terms ORDER BY term")))
+        user_rules = routing_rules.load(con)
+        allowed = {r["id"] for r in targets}
+        user_rules = [r if r["folder"] in allowed else dict(r, enabled=False) for r in user_rules]
+        # Connected editions and copies count as a single held-out family.
+        members, links = {}, {}
+        def find(key):
+            links.setdefault(key, key)
+            while links[key] != key:
+                links[key] = links[links[key]]
+                key = links[key]
+            return key
+        for key, digest, newer in con.execute("SELECT id,sha256,superseded_by FROM docs"):
+            if digest:
+                links[find(key)] = find(members.setdefault(digest, key))
+            if newer:
+                links[find(key)] = find(newer)
+        families = {}
+        for key in links:
+            groups[key] = families.setdefault(find(key), set())
+            groups[key].add(key)
     _profiles = profiles
-    return Catalog(fmap, rules, examples, docs)
+    # A queue of new arrivals changes the inbox, but not the examples or the tree.
+    # The cached tree retains its profiles, so ids cannot be recycled during comparison.
+    stamp = (si.DB_PATH, terms, tuple((fid, fmap[fid]["parent_id"], fmap[fid]["name"],
+             tuple((key, manual, id(p)) for key, _, manual, p in rows)) for fid, rows in examples.items()))
+    cached = _last_tree
+    if cached and stamp == cached[0]:
+        tree = cached[1]
+    else:
+        tree = routing.Tree(fmap, examples, terms, digests)
+        _last_tree = stamp, tree
+    return Catalog(fmap, rules, examples, docs, tree, groups, user_rules)
 
 
 def _ancestors(fid, fmap):
@@ -179,12 +221,12 @@ def _ancestors(fid, fmap):
     return chain
 
 
-def _rule_candidates(head, body_counts, catalog, doc_id):
+def _rule_candidates(head, body_counts, catalog, excluded):
     targets, fmap = catalog.rules, catalog.folders
     head_l = head.lower()
     head_stems = set(si.stems(head))
 
-    docs = [d for d in catalog.docs if d["id"] != doc_id]
+    docs = [d for d in catalog.docs if d["id"] not in excluded]
     n_docs = len(docs) + 1
     df = Counter()
     for d in docs:
@@ -271,6 +313,12 @@ def decide(cands, fmap, custom=False):
         headings = {c["folder"] for c in cands if c.get("heading")}
         if names and headings and names.isdisjoint(headings):
             return dict(result, reason="Имя файла и заголовок указывают на разные папки")
+        if best.get("exact"):
+            # Подпапка конкретного дела уточняет общий раздел. Независимые
+            # варианты с тем же номером по-прежнему требуют выбора.
+            parents = _ancestors(best["folder"], fmap)[1:]
+            if all(c["folder"] in parents or c["score"] <= best["score"] - filing.MARGIN for c in cands[1:]):
+                return dict(result, folder=best["folder"], review=False, reason=best["reason"])
         # Явное исправление для конкретной серии важнее общего названия
         # папки. При двух разных ручных решениях снова спрашиваем пользователя.
         if best.get("manual") and not any(c.get("manual") for c in cands[1:]):
@@ -287,13 +335,22 @@ def decide(cands, fmap, custom=False):
     return dict(result, folder=best["folder"], review=not custom and best["score"] < .55, reason=best["reason"])
 
 
-def classify_document(doc_id, *, catalog=None):
+def classify_document(doc_id, *, catalog=None, holdout=False):
     catalog = catalog or build_catalog()
+    excluded = catalog.groups.get(doc_id, {doc_id}) if holdout else {doc_id}
+    if catalog.user_rules:
+        with si.connect() as con:
+            row = con.execute("SELECT id,name FROM docs WHERE id=?", (doc_id,)).fetchone()
+            if not row:
+                raise LookupError("Файл не найден")
+            hit = routing_rules.match(con, row, catalog.user_rules, catalog.folders)
+            if hit:
+                return hit
     cands = []
     if catalog.rules:
         parts = si.document_text(doc_id)
         head = "\n".join(p["text"] for p in parts)[:HEAD_CHARS]
-        cands = _rule_candidates(head, _doc_counts(doc_id), catalog, doc_id)
+        cands = _rule_candidates(head, _doc_counts(doc_id), catalog, excluded)
     if not catalog.examples:
         return decide(cands, catalog.folders)
 
@@ -302,8 +359,7 @@ def classify_document(doc_id, *, catalog=None):
         if not row:
             raise LookupError("Файл не найден")
         src = filing.profile(con, dict(row))
-    custom = [filing.candidate(src, doc_id, catalog.folders[fid], examples)
-              for fid, examples in catalog.examples.items()]
+    custom = catalog.tree.rank(doc_id, row["name"], src, excluded)
     if cands:
         # В учебном режиме можно добавлять собственные папки. Правила образуют
         # самостоятельный вариант с прежним порогом и общим разделом при ничьей.
@@ -314,6 +370,45 @@ def classify_document(doc_id, *, catalog=None):
                                score=.82 if rule["review"] else .9, rule=rule))
     custom.sort(key=lambda c: -c["score"])
     result = decide(custom, catalog.folders, custom=True)
-    if "rule" in custom[0] and result["folder"] != si.INBOX:
+    if custom and "rule" in custom[0] and result["folder"] != si.INBOX:
         return dict(custom[0]["rule"], candidates=result["candidates"])
     return result
+
+
+def quality(limit=80):
+    """Round-robin across folders. Hold out each family from every scoring channel."""
+    catalog = build_catalog()
+    folders = catalog.folders
+    by_folder = {}
+    for doc in catalog.docs:
+        by_folder.setdefault(doc["folder"], []).append((doc["id"], doc["name"]))
+    if not catalog.rules:
+        for fid, rows in catalog.examples.items():
+            if rows:
+                by_folder[fid] = [(key, name) for key, name, *_ in rows]
+    seen = set()
+    totals = dict(exact=0, parent=0, left=0, wrong=0)
+    trials = []
+    eligible = sum(map(len, by_folder.values()))
+    while by_folder and len(trials) < limit:
+        for fid in list(by_folder):
+            key, name = by_folder[fid].pop()
+            if not by_folder[fid]:
+                del by_folder[fid]
+            if key in seen:
+                continue
+            seen.update(catalog.groups.get(key, {key}))
+            try:
+                result = classify_document(key, catalog=catalog, holdout=True)
+            except LookupError:
+                continue
+            dest = result["folder"]
+            outcome = ("left" if dest == si.INBOX else "exact" if dest == fid else
+                       "parent" if dest in _ancestors(fid, folders)[1:] else "wrong")
+            totals[outcome] += 1
+            trials.append(dict(name=name, expected=si.folder_path(fid, folders), outcome=outcome,
+                               predicted=si.folder_path(dest, folders) if dest != si.INBOX else "",
+                               reason=result["reason"]))
+            if len(trials) >= limit:
+                break
+    return dict(eligible=eligible, tested=len(trials), totals=totals, trials=trials)

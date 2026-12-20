@@ -1,12 +1,12 @@
-# Рабочее пространство Handbook 1.2.1
+# Рабочее пространство Handbook 1.2.2
 
-[Что нового](release-1.2.1.md) · [Настройка](configuration.md) · [Поиск по параметрам](technical-search.md) · [Таблицы](tables.md) · [Форматы](formats.md)
+[Что нового](release-1.2.2.md) · [Настройка](configuration.md) · [Поиск по параметрам](technical-search.md) · [Таблицы](tables.md) · [Форматы](formats.md)
 
 ## Запуск
 
 В Windows для первой установки выполните `.\setup.bat`, для повторного запуска — `.\run.bat`. В Linux используйте `bash ./setup.sh` и `bash ./run.sh`. Стандартный адрес — [http://127.0.0.1:5000/](http://127.0.0.1:5000/). Если в настройках изменены хост или порт, используйте адрес из консоли.
 
-[При переходе с 1.2.0](configuration.md#переход-с-120-на-121) сохраните прежние настройки и выполните первый запуск в режиме записи. Для проверки [автосортировки](release-1.2.1.md) используйте временную папку с копиями файлов.
+[При переходе с 1.2.0 или 1.2.1](configuration.md#переход-на-122) сохраните прежние настройки и выполните первый запуск в режиме записи. Для проверки [автосортировки](release-1.2.2.md) используйте временную папку с копиями файлов.
 
 При [обновлении с 1.1](configuration.md#переход-с-11-на-120) остановите сервер, сохраните копию данных, настроек и оригиналов, затем обновите зависимости. Первый раз откройте библиотеку в режиме записи. Индекс параметров строится по сохранённому тексту и таблицам с учётом исправлений. Путь к существующей библиотеке сохраняется.
 
@@ -88,17 +88,19 @@
 
 ## Автоматические проверки
 
+Для [проверки распределения](release-1.2.2.md#синтетические-библиотеки) из корня проекта запустите `python tools/eval_routing.py --stress`. Сценарий создаёт временные базы, не подключая папку пользователя.
+
 Используйте копию без рабочей конфигурации и активированное окружение проекта. Для проверки автосортировки, поиска по параметрам, таблиц и дополнительных форматов выполните
 
 ```bash
-python -m unittest tools.test_techsearch tools.test_tableview tools.test_formats tools.test_autosort tools.test_autosort_queue
+python -m unittest tools.test_techsearch tools.test_tableview tools.test_formats tools.test_autosort tools.test_autosort_queue tools.test_routing
 ```
 
 Для полного набора серверных тестов перейдите в каталог `tools`. Оттуда тесты библиотеки смогут загрузить общий модуль `test_security`.
 
 ```bash
 cd tools
-python -m unittest test_workspace test_filter test_pdf_grid test_print test_library test_trash test_settings test_security test_techsearch test_tableview test_formats test_autosort test_autosort_queue
+python -m unittest test_workspace test_filter test_pdf_grid test_print test_library test_trash test_settings test_security test_techsearch test_tableview test_formats test_autosort test_autosort_queue test_routing
 cd ..
 ```
 
