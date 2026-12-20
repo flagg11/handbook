@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_security as fixtures
-import library11
+import library
 
 hb = fixtures.hb
 
@@ -58,16 +58,16 @@ class Library(unittest.TestCase):
                 self.assertEqual(z.read(z.namelist()[1]),copy.read_bytes())
 
     def test_archive_incomplete(self):
-        for ids in ([], ["sample","missing"], [1], ["sample"]*(library11.MAX_FILES+1)):
+        for ids in ([], ["sample","missing"], [1], ["sample"]*(library.MAX_FILES+1)):
             self.assertEqual(self.client.post("/api/download/zip",json={"ids":ids}).status_code,400)
-        with patch.object(library11,"MAX_ARCHIVE",1):
+        with patch.object(library,"MAX_ARCHIVE",1):
             self.assertEqual(self.client.post("/api/download/zip",json={"ids":["sample"]}).status_code,400)
 
     def test_eta(self):
-        stats = library11.QueueStats()
+        stats = library.QueueStats()
         rows = [("1","a.pdf"),("2","b.xlsx")]
         self.assertIsNone(stats.estimate(rows)["seconds"])
-        with patch.object(library11.time,"monotonic",side_effect=[0,10,12,19]):
+        with patch.object(library.time,"monotonic",side_effect=[0,10,12,19]):
             for kind in (".pdf",".xlsx"):
                 stats.start("prev")
                 stats.finish("prev",kind)
@@ -76,10 +76,10 @@ class Library(unittest.TestCase):
         self.assertEqual(stats.estimate([])["seconds"],0)
 
     def test_disk_usage(self):
-        with patch.object(library11.shutil,"disk_usage",return_value=SimpleNamespace(free=1024,total=2**34)):
+        with patch.object(library.shutil,"disk_usage",return_value=SimpleNamespace(free=1024,total=2**34)):
             self.assertTrue(self.client.get("/api/status").json["disk_low"])
-        with patch.object(library11.shutil,"disk_usage",side_effect=OSError):
-            self.assertFalse(library11.disk_low(self.root))
+        with patch.object(library.shutil,"disk_usage",side_effect=OSError):
+            self.assertFalse(library.disk_low(self.root))
 
 
 if __name__ == "__main__":

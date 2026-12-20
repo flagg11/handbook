@@ -1,6 +1,6 @@
 'use strict';
 /* Панели документа и быстрый просмотр без открытия вкладки. */
-function createViewer11({ $, el, store, api, toast, open, current, curPage, resize, renderBoxes, note }) {
+function createViewer({ $, el, store, api, toast, open, current, curPage, resize, renderBoxes, note }) {
   const steps = [50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300];
   const splitKey = 'hb-reader-split', flowKey = 'hb-reader-flow';
   const clamp = n => Math.max(20, Math.min(80, Math.round(n)));
@@ -92,7 +92,7 @@ function createViewer11({ $, el, store, api, toast, open, current, curPage, resi
   }
 
   function addDivider(body, view) {
-    const handle = el('div',{class:'v11-divider',role:'separator',tabindex:'0',
+    const handle = el('div',{class:'viewer-divider',role:'separator',tabindex:'0',
       'aria-label':'Размер панелей','aria-valuemin':20,'aria-valuemax':80,
       title:'Перетащите границу или используйте стрелки. Двойной щелчок делит окно поровну'});
     body.append(handle);
@@ -151,7 +151,7 @@ function createViewer11({ $, el, store, api, toast, open, current, curPage, resi
     const sub = $('.v-sub', top);
     const editions = $('#vEds', top);
     const terms = $('#vTerms', top), reparse = $('#vReparse', top);
-    const end = el('div', {class:'v11-end'});
+    const end = el('div', {class:'viewer-end'});
     let opened;
 
     function dismiss(restore = false) {
@@ -164,13 +164,13 @@ function createViewer11({ $, el, store, api, toast, open, current, curPage, resi
     }
 
     function menu(id, label, items) {
-      const wrap = el('div', {class:'v11-menu'});
+      const wrap = el('div', {class:'viewer-menu'});
       const trigger = button(label, label, () => opened?.wrap === wrap ? dismiss(true) : show(0), id);
       trigger.className = 'btn btn-ghost btn-sm';
       trigger.setAttribute('aria-expanded', 'false');
       trigger.setAttribute('aria-controls', id + 'List');
       trigger.append(icon('M6 9l6 6 6-6'));
-      const list = el('div', {class:'v11-list', id:id + 'List', role:'group', 'aria-labelledby':id});
+      const list = el('div', {class:'viewer-list', id:id + 'List', role:'group', 'aria-labelledby':id});
       list.hidden = true;
       list.append(...items.filter(Boolean));
       wrap.append(trigger, list);
@@ -205,7 +205,7 @@ function createViewer11({ $, el, store, api, toast, open, current, curPage, resi
     word.textContent = 'Распознанный текст в Word';
     terms.textContent = 'Сроки и пересмотр';
     reparse.textContent = 'Распознать заново';
-    top.classList.add('v11-document');
+    top.classList.add('viewer-document');
     top.append(menu('vDownload', 'Скачать', [original, word]), end);
     // printDesk добавляет «Печать» непосредственно перед последней группой.
     end.append(menu('vMore', 'Ещё', [editions, terms, reparse]), close);
@@ -228,24 +228,24 @@ function createViewer11({ $, el, store, api, toast, open, current, curPage, resi
     const signal = v.abort.signal;
     const view = v.view = {root,signal,level:steps.indexOf(100),turns:new Map(),
       mode:'both',flow:store.get(flowKey,false)===true};
-    const bar = el('div',{class:'v11-bar',role:'group','aria-label':'Отображение документа'});
+    const bar = el('div',{class:'viewer-bar',role:'group','aria-label':'Отображение документа'});
     $('.v-top',root).after(bar);
     const smaller = button('−','Уменьшить',()=>zoom(-1),'vZoomOut');
     const larger = button('+','Увеличить',()=>zoom(1),'vZoomIn');
     const reset = button('100%','Сбросить масштаб',()=>zoom(0),'vZoomReset');
-    const z = el('div',{class:'v11-group'});
+    const z = el('div',{class:'viewer-group'});
     z.append(smaller,reset,larger);
     const turn = button('','Повернуть текущую страницу на 90° по часовой стрелке только на экране',rotate,'vRotate');
     turn.append(icon('M4 11a8 8 0 1 0 2-5 M4 3v6h6'));
     if (body) {
       documentActions($('.v-top',root), signal);
-      const modes=el('div',{class:'v11-group'});
+      const modes=el('div',{class:'viewer-group'});
       const flow=button('Адаптивный текст','Переносить текст по ширине панели',()=>{
         resize(()=>{view.flow = !view.flow; store.set(flowKey,view.flow); paint();});
       },'vFlow');
       function paint() {
         body.dataset.pane = view.mode;
-        body.classList.toggle('v11-flow',view.flow);
+        body.classList.toggle('viewer-flow',view.flow);
         $('.v-parse',body).inert = view.mode === 'source';
         $('.v-pagepane',body).inert = view.mode === 'text';
         for (const b of modes.children) b.setAttribute('aria-pressed', String(b.dataset.mode===view.mode));
@@ -292,8 +292,8 @@ function createViewer11({ $, el, store, api, toast, open, current, curPage, resi
   async function quick(doc) {
     if (!doc?.id || current() || $('dialog[open]')) return;
     if (doc.status !== 'indexed') return toast('Предпросмотр появится после обработки документа');
-    const modal = el('dialog',{class:'v11-quick','aria-label':'Быстрый просмотр'});
-    const head = el('header'), foot = el('footer'), body = el('div',{class:'v11-paper',text:'Загружаю…'});
+    const modal = el('dialog',{class:'viewer-quick','aria-label':'Быстрый просмотр'});
+    const head = el('header'), foot = el('footer'), body = el('div',{class:'viewer-paper',text:'Загружаю…'});
     const count=el('span',{'aria-live':'polite'});
     const prev=button('←','Назад',()=>move(-1)), next=button('→','Далее',()=>move(1));
     const id=encodeURIComponent(doc.id), grid=doc.grid;

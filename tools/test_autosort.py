@@ -55,7 +55,7 @@ class AutosortTests(unittest.TestCase):
             patch.multiple(db, DB_PATH=str(self.root.parent / "index.db"), READ_ONLY=False),
             patch.object(hb.storage, "load", return_value=storage),
             patch.multiple(hb.storage, state={}, rev=0, on_drop=None, SETTLE_SECONDS=0),
-            patch.object(hb.library11, "queue_stats", hb.library11.QueueStats()),
+            patch.object(hb.library, "queue_stats", hb.library.QueueStats()),
             patch.object(hb.jobs, "kick"),
         ):
             mock.start()

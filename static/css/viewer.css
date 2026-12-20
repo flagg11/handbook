@@ -1,0 +1,113 @@
+/* Просмотрщику хватает двух полос управления и на компактном мониторе. */
+.hb-reader-full .desk { display:none }
+.hb-reader-full #viewerHost .viewer { top:0 }
+#viewerHost .v-top { gap:6px 9px; padding:7px 14px }
+#viewerHost .v-top .v-title { flex-basis:150px }
+#viewerHost .v-find input { width:clamp(115px,13vw,240px) }
+#viewerHost .v-top .btn-sm { padding-inline:8px }
+#viewerHost .viewer-document { flex-wrap:nowrap; position:relative; z-index:8 }
+#viewerHost .viewer-document .v-find { flex:0 1 clamp(246px,28vw,420px); min-width:0; max-width:none }
+#viewerHost .viewer-document .v-find input { flex:1;min-width:0;text-overflow:ellipsis }
+.viewer-document .v-count { min-width:0; max-width:110px; line-height:1.15; white-space:normal; text-wrap:balance }
+.viewer-document .v-count:empty { display:none }
+.viewer-document .v-pager,.viewer-end { flex:none; white-space:nowrap }
+.viewer-end { display:flex; align-items:center; gap:inherit }
+.read-only .viewer-end:not(.has-editions) .viewer-menu { display:none }
+.viewer-menu { position:relative }
+.viewer-menu > button { gap:4px }
+.viewer-menu > button:focus-visible { outline:2px solid var(--accent);outline-offset:2px }
+.viewer-menu > button svg { width:14px;height:14px }
+.viewer-menu > button[aria-expanded=true] { background:var(--accent-soft);color:var(--accent);border-color:var(--accent) }
+.viewer-menu > button[aria-expanded=true] svg { transform:rotate(180deg) }
+.viewer-list { position:absolute; right:0; top:calc(100% + 6px); width:min(226px,94vw); padding:5px;
+  max-height:60vh; overflow:auto; background:var(--surface); color:var(--fg); border:1px solid var(--border);
+  border-radius:10px; box-shadow:var(--shadow) }
+.viewer-list .btn { display:flex; width:100%; height:auto; min-height:34px; text-align:left; text-decoration:none;
+  font:500 13px/1.3 var(--font-body); white-space:normal; color:inherit; border:none; padding-block:6px }
+.viewer-list .btn:is(:hover,:focus-visible) { color:var(--accent);background:var(--accent-soft) }
+.viewer-list .btn:focus-visible { outline:2px solid var(--accent);outline-offset:-2px }
+@media(max-width:1024px) {
+  #viewerHost .viewer-document { gap:5px; padding-inline:8px }
+  .viewer-document .v-pager { gap:0; font-size:12px }
+  .viewer-document .icon-btn { width:26px }
+  #viewerHost .viewer-document .v-find { flex:0 0 min(36vw,310px); gap:1px; padding-inline:7px 2px }
+  #viewerHost .viewer-document .btn-sm { padding-inline:7px }
+}
+@media(max-width:760px) {
+  #viewerHost .viewer-document { flex-wrap:wrap }
+  #viewerHost .viewer-document .v-title { flex:1 1 40px }
+  #viewerHost .viewer-document .v-find { order:1;flex:1 1 calc(100% - 170px) }
+  .viewer-document .v-pager { order:2 }
+  #viewerHost .viewer-document .v-count { font-size:11px; max-width:78px }
+}
+@media(max-width:430px) {
+  #vDownloadList { left:0;right:auto }
+  .viewer-end { margin-left:auto }
+  #viewerHost .viewer-document .v-title { flex-basis:100% }
+}
+@media(max-width:345px) {
+  #viewerHost .viewer-document .v-find { flex-basis:100% }
+  .viewer-document .v-pager { margin:auto }
+}
+#viewerHost .v-pane-head { padding:6px 14px; white-space:nowrap }
+#viewerHost .v-pane-head span { overflow:hidden; text-overflow:ellipsis }
+.read-only #viewerHost .v-parse .v-pane-head span { display:none }
+.viewer-bar,.viewer-group,.viewer-quick header,.viewer-quick footer { display:flex; align-items:center }
+.viewer-bar { gap:8px; flex:none; padding:4px 14px; background:var(--surface); border-bottom:1px solid var(--border); overflow-x:auto; scrollbar-width:thin }
+.viewer-group { gap:1px; border-radius:8px; background:var(--surface-2); padding:2px }
+.viewer-bar button,.viewer-quick button:not(.btn-primary) { display:inline-flex; align-items:center; justify-content:center; gap:6px; font:500 13px/1.2 var(--font-body); white-space:nowrap; color:var(--fg); padding:5px 10px; min-height:27px; border:0; border-radius:6px; background:transparent }
+.viewer-bar button:hover:not(:disabled),.viewer-quick button:not(.btn-primary):hover:not(:disabled) { color:var(--accent); background:var(--accent-soft) }
+.viewer-bar button[aria-pressed=true] { color:var(--accent); background:var(--accent-soft) }
+.viewer-group button[aria-pressed=true] { background:var(--surface); box-shadow:0 1px 3px #14285e21 }
+.viewer-bar button:disabled,.viewer-quick button:disabled { opacity:.4;cursor:default }
+.viewer-bar #vZoomIn,.viewer-bar #vZoomOut,.viewer-quick button:not(.btn-primary) { font-size:18px; padding:2px 9px }
+.viewer-bar #vZoomReset { min-width:62px; font-variant-numeric:tabular-nums }
+.viewer-bar #vNote { margin-left:auto }
+.viewer-bar #vFull,.viewer-bar #vRotate { padding-inline:7px }
+#viewerHost .v-body { position:relative; grid-template-columns:var(--reader-split) minmax(0,1fr);grid-template-rows:minmax(0,1fr);container-type:inline-size }
+#viewerHost .v-body:not([data-pane=both]) { grid-template-columns:minmax(0,1fr) }
+.viewer-divider { position:absolute; left:var(--reader-guide,var(--reader-split)); top:0; bottom:0; width:12px; transform:translateX(-50%);cursor:col-resize; touch-action:none;user-select:none;z-index:6;display:grid;place-items:center }
+.viewer-divider::before,.viewer-divider::after { content:"";position:absolute;background:var(--border) }
+.viewer-divider::before { height:100%;width:2px }
+.viewer-divider::after { height:44px;width:5px;background:var(--fg-faint);border-radius:6px;box-shadow:0 0 0 2px var(--surface) }
+.viewer-divider:is(:hover,:focus-visible,.dragging)::before,.viewer-divider:is(:hover,:focus-visible,.dragging)::after { background:var(--accent) }
+.v-body:not([data-pane=both]) .viewer-divider { display:none }
+/* Скрытая панель сохраняет измеримую высоту и координаты синхронной прокрутки. */
+.v-body[data-pane=source] .v-parse,.v-body[data-pane=text] .v-pagepane { position:absolute;inset:0;visibility:hidden;pointer-events:none }
+#viewerHost .v-scroll { scrollbar-gutter:stable }
+#viewerHost #vPageScroll { overflow-anchor:none }
+#viewerHost .pages { width:calc(min(100%, 1000px) * var(--reader-zoom,1)); margin-inline:auto }
+#viewerHost .pg { max-width:none }
+#viewerHost #vPageScroll .pg { overflow:hidden }
+#viewerHost #vPageScroll .pg > img { position:absolute; left:50%;top:50%;width:calc(100% * var(--reader-ratio,1));height:calc(100% / var(--reader-ratio,1));transform:translate(-50%,-50%) rotate(var(--reader-rotation,0deg)) }
+#viewerHost .viewer-flow #vParse .pages { width:min(100%,1000px) }
+#viewerHost .viewer-flow #vParse .sheet { padding:28px clamp(22px,4%,50px); font-size:calc(18px * var(--reader-zoom,1)); line-height:1.5 }
+#viewerHost .viewer-flow .blk { margin-block:4px }
+#viewerHost .viewer-flow .ln { white-space:normal;line-height:1.45 }
+#viewerHost .viewer-flow .tbl { font-size:.9em; line-height:1.3 }
+#viewerHost .viewer-flow .tbl.ruled { table-layout:auto }
+#viewerHost .gridView table { zoom:var(--reader-zoom,1) }
+.viewer-quick { padding:0; border:1px solid var(--border); background:var(--surface); color:var(--fg); box-shadow:var(--shadow); width:min(960px,94vw);max-width:none;height:90vh;max-height:96vh;border-radius:14px }
+.viewer-quick[open] { display:flex;flex-direction:column }
+.viewer-quick::backdrop { background:#101a325c }
+.viewer-quick header,.viewer-quick footer { padding:8px 16px; gap:8px;flex:none }
+.viewer-quick header b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.viewer-quick header button,.viewer-quick footer .btn-primary { margin-left:auto }
+.viewer-quick .viewer-paper { padding:12px 16px; overflow:auto;flex:1;background:var(--surface-3) }
+.viewer-quick .viewer-paper img { display:block; max-width:100%; height:100%;margin:auto; object-fit:contain }
+.viewer-quick table { border-collapse:collapse; font-size:13px;margin-top:10px;background:var(--surface) }
+.viewer-quick :is(th,td) { padding:6px 12px;min-width:125px;border:1px solid var(--border);text-align:left;overflow-wrap:anywhere }
+.viewer-quick th { position:sticky;top:0;min-width:38px;text-align:center;background:var(--surface-2) }
+.viewer-quick tr:not(:first-child) th { left:0;top:auto }
+@media(max-width:760px) {
+  #viewerHost .v-body[data-pane=both] { grid-template-columns:minmax(0,1fr);grid-template-rows:var(--reader-split) minmax(0,1fr) }
+  .viewer-divider { top:var(--reader-guide,var(--reader-split));left:0; right:0; width:100%; height:12px;transform:translateY(-50%);cursor:row-resize }
+  .viewer-divider::before { height:2px;width:100% }
+  .viewer-divider::after { height:5px;width:44px }
+  #viewerHost .v-top { padding:4px 8px;gap:4px }
+  #viewerHost .v-pane-head { font-size:11px; padding:4px 9px }
+  #viewerHost .v-find { flex:1;min-width:225px }
+  #viewerHost .v-find input { min-width:0;flex:1 }
+  .viewer-bar { padding-inline:8px }
+  .viewer-quick footer { padding-inline:5px;gap:4px;font-size:12px }
+}

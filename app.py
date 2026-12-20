@@ -34,10 +34,10 @@ import exportdoc
 import searchindex as index
 import storage
 
-import library11
+import library
 import print_service
 import tableview
-import trash11
+import trash
 
 VERSION = "1.2.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -256,7 +256,7 @@ def ingest(doc_id, options=None):
             raise ValueError("Источник недоступен")
         if os.path.getsize(doc["path"]) > 256 * 1024**2:
             raise ValueError("Превышен лимит индексации 256 МБ")
-        library11.queue_stats.start(doc_id)
+        library.queue_stats.start(doc_id)
         digest = _sha256_file(doc["path"])
         source = pdf_path(doc)
         span = options.get("span")
@@ -283,10 +283,10 @@ def ingest(doc_id, options=None):
             raise ValueError("Файл изменился в процессе чтения")
         want_sort = jobs.publish(doc,result,digest,span,options.get("reset",False))
     except Exception as exc:
-        library11.queue_stats.finish(doc_id, None)
+        library.queue_stats.finish(doc_id, None)
         jobs.fail(doc_id,exc)
         return
-    library11.queue_stats.finish(doc_id, Path(doc["path"]).suffix.lower())
+    library.queue_stats.finish(doc_id, Path(doc["path"]).suffix.lower())
     classify.forget(doc_id)
     if not span:
         shutil.rmtree(os.path.join(PAGES_DIR, doc_id), ignore_errors=True)
@@ -369,7 +369,7 @@ def boot_once():
             _booted = True
             return
         index.init_db()
-        trash11.recover(sys.modules[__name__])
+        trash.recover(sys.modules[__name__])
         jobs.control("recover")
         activate()
         _booted = True
@@ -483,7 +483,7 @@ def folders_update(fid):
 def folders_delete(fid):
     try:
         if storage.load()["trash"]:
-            return jsonify(trash11.remove_folder(sys.modules[__name__], fid))
+            return jsonify(trash.remove_folder(sys.modules[__name__], fid))
         docs = storage.delete_folder(fid) if storage.active() else index.delete_folder(fid)
     except LookupError as exc:
         return _error(str(exc), 404)
@@ -611,7 +611,7 @@ def delete_upload(doc_id):
         return _error("Файл не найден", 404)
     try:
         if storage.load()["trash"]:
-            return jsonify(trash11.remove_doc(sys.modules[__name__], doc_id))
+            return jsonify(trash.remove_doc(sys.modules[__name__], doc_id))
         if storage.active():
             storage.delete_doc(doc_id)
         else:
@@ -1012,8 +1012,8 @@ def status():
         label_rev = c.execute("SELECT value FROM meta WHERE key='labels:updated'").fetchone()
         rows = c.execute("""SELECT j.doc_id,d.path FROM hb_jobs j JOIN docs d ON d.id=j.doc_id
                             WHERE j.state IN ('waiting','running')""").fetchall()
-        progress = library11.queue_stats.estimate(rows, jobs.paused(c) or CONFIG.read_only)
-    low = library11.disk_low(Path(index.DB_PATH).parent) or library11.disk_low(
+        progress = library.queue_stats.estimate(rows, jobs.paused(c) or CONFIG.read_only)
+    low = library.disk_low(Path(index.DB_PATH).parent) or library.disk_low(
         storage.root() if storage.active() else BASE_DIR)
     return jsonify({
         "ocr": _ocr_summary(),
@@ -1192,7 +1192,7 @@ def cells(doc_id):
     return jsonify(result)
 
 
-for extension in (library11, print_service, tableview, trash11):
+for extension in (library, print_service, tableview, trash):
     extension.register(sys.modules[__name__])
 
 

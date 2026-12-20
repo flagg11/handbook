@@ -1,4 +1,4 @@
-"""Search 1.1 regression tests. Uses a disposable synthetic database only."""
+"""Search filter regression tests. Uses a disposable synthetic database only."""
 import sys
 import tempfile
 import unittest

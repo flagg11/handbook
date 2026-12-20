@@ -78,9 +78,9 @@ test('review shows three explained paths, moves only after confirmation and supp
   assert.equal(await page.locator('.pick .sel').getAttribute('data-dest'), 'night');
   assert.deepEqual(changes, []);
   await page.locator('.dialog [data-x=ok]').click();
-  await page.locator('#undo11 button').first().waitFor();
+  await page.locator('#undoBar button').first().waitFor();
   assert.deepEqual(changes, [['PATCH','/api/docs/night-xlsx',{folder:'night'}]]);
-  await page.locator('#undo11 button').filter({hasText:'Отменить'}).click();
+  await page.locator('#undoBar button').filter({hasText:'Отменить'}).click();
   await page.locator('[data-doc="night-xlsx"]').waitFor();
   assert.deepEqual(changes.at(-1), ['PATCH','/api/docs/night-xlsx',{folder:'inbox'}]);
 });
@@ -107,7 +107,7 @@ test('automatic placement explains the original choice and allows another folder
   await page.locator('.pick [data-dest=other]').click();
   assert.equal(await page.locator('.sort-suggestions .sel').count(), 0);
   await page.locator('.dialog [data-x=ok]').click();
-  await page.locator('#undo11').waitFor();
+  await page.locator('#undoBar').waitFor();
   assert.deepEqual(changes, [['PATCH','/api/docs/night-xlsx',{folder:'other'}]]);
 });
 
@@ -118,7 +118,7 @@ test('menu still allows moving by hand if suggestions fail', async t => {
   await page.getByText('Не удалось получить подсказки.', {exact:false}).waitFor();
   await page.locator('.pick [data-dest=acts]').click();
   await page.locator('.dialog [data-x=ok]').click();
-  await page.locator('#undo11').waitFor();
+  await page.locator('#undoBar').waitFor();
   assert.deepEqual(changes, [['PATCH','/api/docs/night-xlsx',{folder:'acts'}]]);
 });
 
@@ -146,7 +146,7 @@ test('a late suggestion respects the folder already selected by hand', async t =
   assert.equal(await page.locator('.sort-suggestions .sel').getAttribute('data-dest'), 'reports');
   assert.deepEqual(changes, []);
   await page.locator('.dialog [data-x=ok]').click();
-  await page.locator('#undo11').waitFor();
+  await page.locator('#undoBar').waitFor();
   assert.deepEqual(changes, [['PATCH','/api/docs/night-xlsx',{folder:'reports'}]]);
 });
 
@@ -159,7 +159,7 @@ test('a review outside Inbox can explicitly confirm the current folder', async t
   await page.locator('#toast').filter({hasText:'подтверждена'}).waitFor();
   assert.deepEqual(changes, [['PATCH','/api/docs/night-xlsx',{folder:'daily'}]]);
   assert.equal(await page.locator('[data-review]').count(), 0);
-  assert.equal(await page.locator('#undo11').isVisible(), false);
+  assert.equal(await page.locator('#undoBar').isVisible(), false);
 });
 
 test('ordinary moves outside Inbox keep the standard picker without classification', async t => {
@@ -169,7 +169,7 @@ test('ordinary moves outside Inbox keep the standard picker without classificati
   await page.locator('.pick [data-dest=acts]').click();
   assert.equal(await page.locator('.sort-suggestions').count(), 0);
   await page.getByRole('button', {name:'Выбрать', exact:true}).click();
-  await page.locator('#undo11').waitFor();
+  await page.locator('#undoBar').waitFor();
   assert.deepEqual(reads, []);
   assert.deepEqual(changes, [['PATCH','/api/docs/night-xlsx',{folder:'acts'}]]);
 });

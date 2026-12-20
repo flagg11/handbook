@@ -1,5 +1,5 @@
 /* The same conditions apply to the library list and the text search. */
-function createFilter11({$, el, state, ROOT, store, render, navigate, descendantsOf, meta, api,
+function createFilter({$, el, state, ROOT, store, render, navigate, descendantsOf, meta, api,
                          focusSearch, hideResults, viewing, setActive}) {
   const fields = {
     format: ['Формат', Object.fromEntries(state.formats.map(k=>[k,k.toUpperCase()]))],

@@ -284,7 +284,7 @@ function schedulePoll() {
 }
 
 /* ---- отрисовка ---- */
-function render() { renderSidebar(); renderMain(); files11.afterRender(); }
+function render() { renderSidebar(); renderMain(); fileList.afterRender(); }
 
 function renderSidebar() {
   const box = $('#folderList');
@@ -313,7 +313,7 @@ function renderSidebar() {
   for (const f of childrenOf(null).filter((x) => x.id !== INBOX)) row(f, 0);
   const inbox = state.folders.find((f) => f.id === INBOX);
   if (inbox) { box.appendChild(el('div', { class: 'folder-sep' })); row(inbox, 0); }
-  files11.afterSidebar();
+  fileList.afterSidebar();
 }
 
 function toggleExpand(id) {
@@ -422,7 +422,7 @@ function renderMain() {
   const att = !!state.attention;
   let subs = att ? [] : childrenOf(state.cur === ROOT ? null : state.cur);
   let docs = att ? state.docs.filter(needsAttention) : (state.cur === ROOT ? [] : docsIn(state.cur));
-  ({subs, docs} = filter11.list(subs, docs, att));
+  ({subs, docs} = fileFilters.list(subs, docs, att));
   const review = state.docs.filter((d) => d.needs_review).length;
   const info = $('#toolbarInfo'), queue = $('#queueStatus'), warning = $('#diskAlert');
   info.replaceChildren();
@@ -439,7 +439,7 @@ function renderMain() {
 
   const rows = $('#fileRows'); rows.innerHTML = '';
   if (!subs.length && !docs.length) {
-    rows.appendChild(el('div', { class: 'empty' }, filter11.hasFilters() ? '<b>Нет файлов по заданным условиям</b>Измените фильтры поиска.' : att ? '<b>Нет файлов со сроками, требующими внимания</b>' : state.cur === ROOT ? '<b>Здесь пока пусто</b>Перетащите документы в окно или нажмите «Загрузить».' :
+    rows.appendChild(el('div', { class: 'empty' }, fileFilters.hasFilters() ? '<b>Нет файлов по заданным условиям</b>Измените фильтры поиска.' : att ? '<b>Нет файлов со сроками, требующими внимания</b>' : state.cur === ROOT ? '<b>Здесь пока пусто</b>Перетащите документы в окно или нажмите «Загрузить».' :
       '<b>Папка пуста</b>Перетащите сюда файлы или нажмите «Загрузить».'));
     return;
   }
@@ -568,7 +568,7 @@ async function renameFolder(f) {
   let done = false;
   const name = await askText('Переименовать папку', f.name, '', async (n) => { if (n !== f.name) { await api('PATCH', `/api/folders/${f.id}`, { name: n }); done = true; } });
   if (!name || !done) return;
-  await refresh({ quiet: true }); library11.undo('Папка переименована',()=>api('PATCH','/api/folders/'+f.id,{name:f.name}));
+  await refresh({ quiet: true }); library.undo('Папка переименована',()=>api('PATCH','/api/folders/'+f.id,{name:f.name}));
 }
 async function moveFolder(id, parent) {
   const from = state.folders.find(f=>f.id===id)?.parent || null;
@@ -576,7 +576,7 @@ async function moveFolder(id, parent) {
     await api('PATCH', `/api/folders/${id}`, { parent });
     if (parent) state.expanded.add(parent);
     await refresh({quiet:true});
-    library11.undo('Папка перемещена',()=>api('PATCH','/api/folders/'+id,{parent:from}));
+    library.undo('Папка перемещена',()=>api('PATCH','/api/folders/'+id,{parent:from}));
   }
   catch (e) { toast(e.message, true); }
 }
@@ -593,7 +593,7 @@ async function deleteFolder(f) {
     const result=await api('DELETE', `/api/folders/${f.id}`);
     if (wasInside) state.cur = f.parent || ROOT;
     await refresh({ quiet: true });
-    library11.deleted(result,`Папка «${f.name}» в корзине`);
+    library.deleted(result,`Папка «${f.name}» в корзине`);
   } catch (e) { toast(e.message, true); }
 }
 async function moveDocDialog(d) {
@@ -609,7 +609,7 @@ async function moveDoc(id, folder) {
     await api('PATCH', `/api/docs/${id}`, { folder });
     await refresh({quiet:true});
     if (from === folder) return toast(`Папка «${pathText(folder)}» подтверждена`);
-    library11.undo(`Перемещено в «${pathText(folder)}»`, async () => {
+    library.undo(`Перемещено в «${pathText(folder)}»`, async () => {
       await refresh({quiet:true});
       if (state.docs.find(d => d.id === id)?.folder !== folder) throw Error('Расположение файла уже изменилось');
       await api('PATCH', '/api/docs/' + id, {folder:from});
@@ -623,7 +623,7 @@ async function renameDoc(d) {
   const name = await askText('Переименовать файл', base, '', async (n) => { if (n !== base) { await api('PATCH', `/api/docs/${d.id}`, { name: n }); done = true; } });
   if (!name || !done) return;
   await refresh({ quiet: true });
-  library11.undo('Файл переименован',()=>api('PATCH','/api/docs/'+d.id,{name:d.name}));
+  library.undo('Файл переименован',()=>api('PATCH','/api/docs/'+d.id,{name:d.name}));
 }
 // история редакций: все версии документа, старые первыми; любую можно открыть
 async function openEditions(id) {
@@ -707,7 +707,7 @@ function newEdition(d) {
 async function deleteDoc(d) {
   const ok = await dialog({ title: 'Удалить файл?', ok: 'Удалить', danger: true, bodyHtml: state.cfg.trash ? `«${esc(d.name)}» переместится в корзину. Вы сможете восстановить файл вместе с правками.` : `«${esc(d.name)}» будет безвозвратно удалён вместе с индексом поиска.` });
   if (!ok) return;
-  try { const result=await api('DELETE', `/api/upload/${d.id}`); await refresh({ quiet: true }); library11.deleted(result,'Файл в корзине'); }
+  try { const result=await api('DELETE', `/api/upload/${d.id}`); await refresh({ quiet: true }); library.deleted(result,'Файл в корзине'); }
   catch (e) { toast(e.message, true); }
 }
 
@@ -798,8 +798,8 @@ const searchInput = () => $('#searchInput');
 let searchTimer = null, searchSeq = 0, searchItems = [], searchActive = -1;
 let searchAbort = null;
 let searchRaw = null;   // запрос, который просили искать «как написано», без исправления опечаток
-const filter11 = createFilter11({$, el, state, ROOT, store, render, navigate, descendantsOf, api,
-  meta:(d,scope)=>library11.meta(d,scope), hideResults, focusSearch,
+const fileFilters = createFilter({$, el, state, ROOT, store, render, navigate, descendantsOf, api,
+  meta:(d,scope)=>library.meta(d,scope), hideResults, focusSearch,
   viewing:()=>!!(V || opening), setActive:setActiveResult});
 const techSearch = createTechSearch({$, el, api, focusSearch, plural});
 
@@ -810,7 +810,7 @@ function focusSearch() {
 
 function searchOpts() {
   const box = el('div', { class: 'sr-opts' });
-  filter11.controls(box);
+  fileFilters.controls(box);
   return box;
 }
 
@@ -894,10 +894,10 @@ async function runSearch() {
   searchAbort = new AbortController();
   let data;
   let url = '/api/search?q=' + encodeURIComponent(q) + techSearch.params(q);
-  if (filter11.includeOld()) url += '&old=1';
+  if (fileFilters.includeOld()) url += '&old=1';
   if (!store.get('expand',true)) url+='&expand=0';
   if (searchRaw === q) url += '&fix=0';
-  try { data = await filter11.results(url,searchAbort.signal); }
+  try { data = await fileFilters.results(url,searchAbort.signal); }
   catch (e) {
     if (seq === searchSeq) {
       techSearch.failure(box, e.message);
@@ -958,7 +958,7 @@ async function runSearch() {
       const refs = data.tech ? techSearch.hit(b, r, badges) : [];
       const openResult = (item, match) => {
         histAdd(q);
-        filter11.remember(searchItems.indexOf(item));
+        fileFilters.remember(searchItems.indexOf(item));
         hideResults();
         openViewer(r.doc_id, data.tech ? techSearch.location(r, match)
           : { q: qs, chunk:r.chunk_id, page:r.page, row:r.row, col:r.col });
@@ -1008,7 +1008,7 @@ function wireSearch() {
     searchTimer = setTimeout(runSearch, 220);
   });
   inp.addEventListener('focus', () => {
-    if (!filter11.restoring()) runSearch();
+    if (!fileFilters.restoring()) runSearch();
   });
   inp.addEventListener('keydown', (e) => {
     if ($('#searchResults').hidden && ['ArrowDown','ArrowUp'].includes(e.key)) return;
@@ -1024,9 +1024,9 @@ function wireSearch() {
 let V = null;   // состояние открытого просмотрщика
 
 let opening = null;
-const viewer11 = createViewer11({
+const viewer = createViewer({
   $, el, store, api, toast, open: openViewer, current: () => V, curPage,
-  resize: resizePages, renderBoxes, note: doc => library11.note(doc),
+  resize: resizePages, renderBoxes, note: doc => library.note(doc),
 });
 
 async function openViewer(docId, options) {
@@ -1063,7 +1063,7 @@ async function openViewer(docId, options) {
   if(data.sheets){
     try {
       await desk.grid(session,data.sheets,{...p,page:data.target});
-      if (V === session) { viewer11.attach(session); printDesk.viewer(session); }
+      if (V === session) { viewer.attach(session); printDesk.viewer(session); }
     }
     catch(e){if(V===session){closeViewer();toast(e.message,true);}}
     return;
@@ -1104,7 +1104,7 @@ function closeViewer() {
   }
   $('#viewerHost').replaceChildren();
   if(desk.active())desk.leave();
-  filter11.restoreSearch();
+  fileFilters.restoreSearch();
 }
 
 function termBanner(d) {
@@ -1164,7 +1164,7 @@ function buildViewer() {
     else if (e.key === 'ArrowDown') { e.preventDefault(); stepHit(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); stepHit(-1); }
   });
-  viewer11.attach(V);
+  viewer.attach(V);
   buildPages();
   wireSync();
 }
@@ -1238,7 +1238,7 @@ function viewerKey(e) {
   if ($('#dialogHost').children.length || $('dialog[open]')) return;
   if (e.key === 'Escape') {
     e.stopPropagation();
-    if (viewer11.isFull()) { viewer11.fullscreen(); return; }
+    if (viewer.isFull()) { viewer.fullscreen(); return; }
     if (V.editing) cancelEdit(); else closeViewer();
   } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') { e.preventDefault(); const f = $('#vFind'); f.focus(); f.select(); }
 }
@@ -2174,7 +2174,7 @@ function scrollToHit(h, markEl, blk) {
   const right = $('#vPageScroll'), left = $('#vParse');
   const pg = pgEl(h.page);
   if (pg) {
-    const b = h.boxes[0] && viewer11.box(h.page, h.boxes[0]);
+    const b = h.boxes[0] && viewer.box(h.page, h.boxes[0]);
     setScroll(right, relTop(pg, right) + Math.max(0, (b?.[1] || 0) * pg.offsetHeight - right.clientHeight / 3));
     if (b && pg.offsetWidth > right.clientWidth) right.scrollLeft = b[0] * pg.offsetWidth - right.clientWidth / 3;
   }
@@ -2206,7 +2206,7 @@ function renderBoxes() {
       const boxes = $('.page-boxes', pg);
       if (!boxes) continue;
       for (const orig of h.boxes) {
-        const b = viewer11.box(h.page, orig);
+        const b = viewer.box(h.page, orig);
         const pad = 0.002;
         const d = el('div', { class: 'hit' + (i === V.idx ? ' cur' : '') });
         d.style.left = ((b[0] - pad) * 100) + '%'; d.style.top = ((b[1] - pad) * 100) + '%';
@@ -2519,7 +2519,7 @@ let lastRev = null;
 async function pollStatus() {
   let s;
   try { s = await api('GET', '/api/status'); } catch { return; }
-  library11.updateStatus(s);
+  library.updateStatus(s);
   const u = s.usage || {};
   const fill = $('#stFill'), txt = $('#stText'), path = $('#stPath');
   if (fill && u.total) fill.style.width = Math.min(100, Math.max(1, 100 * (u.total - u.free) / u.total)) + '%';
@@ -2551,7 +2551,7 @@ async function init() {
   $('#newFolderBtn').onclick = createFolder;
   $('#uploadBtn').onclick = () => $('#fileInput').click();
   $('#fileInput').onchange = (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) uploadFiles(fs); };
-  library11.start(files11);
+  library.start(fileList);
   wireSearch(); if (!state.cfg.read_only) wireContentDrop();
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK' && !V && !$('dialog[open],.overlay,.wiz-overlay')) { e.preventDefault(); searchInput().focus(); searchInput().select(); }
@@ -2561,8 +2561,8 @@ async function init() {
   setInterval(pollStatus, 6000);
   desk.start();
 }
-const desk=createWorkspace({seamlessCopy,actions11:{
-    hasBasket:()=>printDesk.hasBasket(),print:()=>printDesk.basket(),notes:()=>library11.notes(),trash:()=>library11.trash(),shortcuts:()=>library11.shortcuts()
+const desk=createWorkspace({seamlessCopy,libraryActions:{
+    hasBasket:()=>printDesk.hasBasket(),print:()=>printDesk.basket(),notes:()=>library.notes(),trash:()=>library.trash(),shortcuts:()=>library.shortcuts()
   },$,el,esc,store,api,toast,state,current:()=>V,open:openViewer,close:closeViewer,refresh,search:searchInput,
   position:()=>{
     const page=curPage(), c=V.chunks.find(x=>x.id===V.active && x.page<=page && x.page_to>=page);
@@ -2570,8 +2570,8 @@ const desk=createWorkspace({seamlessCopy,actions11:{
   }
 });
 const printDesk = createPrintDesk({api,toast,state,current:()=>V,pageNumber:curPage});
-const library11 = createLibrary11({state,store,api,toast,el,$,refresh,render,viewer11,desk,printDesk,current:()=>V,open:openViewer});
-const files11 = createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,library11,pickFolder,moveDocDialog,
-  descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,preview:doc=>viewer11.quick(doc)});
+const library = createLibrary({state,store,api,toast,el,$,refresh,render,viewer,desk,printDesk,current:()=>V,open:openViewer});
+const fileList = createFiles({state,store,api,toast,el,$,refresh,render,printDesk,library,pickFolder,moveDocDialog,
+  descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,preview:doc=>viewer.quick(doc)});
 init();
 })();

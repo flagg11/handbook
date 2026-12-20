@@ -1,10 +1,10 @@
-/* Handbook 1.1. Selection lives only in the current list. Tags and pins use the
+/* Selection lives only in the current list. Tags and pins use the
    same metadata as search. All operations act on IDs, never on displayed names. */
-function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,library11,moveDocDialog,
+function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,library,moveDocDialog,
                         pickFolder,descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,preview}) {
   const table=$('#fileTable'), rows=$('#fileRows'), head=$('.file-row--head',table);
   // renderMain clears toolbarInfo. Reuse the original button and its handler.
-  const compact=$('#compact11');
+  const compact=$('#compactBtn');
   const listRoot='root', selected=new Set(), sortKey='hb-files-sort', layoutKey='hb-files-view';
   const colors=[['#e2584f','Красный'],['#dd8725','Оранжевый'],['#229464','Зелёный'],
                 ['#2983d3','Синий'],['#8d63d8','Фиолетовый']];
@@ -26,7 +26,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
   const svg=name=>'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">'+icons[name]+'</svg>';
   const onError=err=>toast(err.message || 'Не удалось выполнить действие',true);
   function button(label,icon,action,showText=!icon) {
-    const b=el('button',{class:'f11-button',type:'button',title:label,'aria-label':label},icon?svg(icon):'');
+    const b=el('button',{class:'files-button',type:'button',title:label,'aria-label':label},icon?svg(icon):'');
     if(showText) b.append(label);
     b.onclick=e=>{
       e.stopPropagation();
@@ -34,7 +34,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
     };
     return b;
   }
-  const checkbox=label=>el('input',{class:'f11-check',type:'checkbox','aria-label':label,title:label});
+  const checkbox=label=>el('input',{class:'files-check',type:'checkbox','aria-label':label,title:label});
   const itemKey=(folder,id)=>(folder?'dir:':'doc:')+id;
   const readOnly=()=>!!state.cfg.read_only;
   let view=store.get(layoutKey,'list')==='tiles'?'tiles':'list';
@@ -75,12 +75,12 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
   function applyWidths() {
     reset.hidden=!widths;
     if(!widths) {
-      table.style.removeProperty('--f11-columns');
-      table.style.removeProperty('--f11-min');
+      table.style.removeProperty('--files-columns');
+      table.style.removeProperty('--files-min');
       return;
     }
-    table.style.setProperty('--f11-columns',widths.slice(1).map(w=>w+'px').join(' '));
-    table.style.setProperty('--f11-min',Math.ceil(28+4*12+minWidths[0]+widths.slice(1).reduce((a,b)=>a+b,0))+'px');
+    table.style.setProperty('--files-columns',widths.slice(1).map(w=>w+'px').join(' '));
+    table.style.setProperty('--files-min',Math.ceil(28+4*12+minWidths[0]+widths.slice(1).reduce((a,b)=>a+b,0))+'px');
   }
   function adjust(i,sizes,delta,original=widths) {
     const change=Math.max(minWidths[i]-sizes[i],Math.min(Math.round(delta),sizes[i+1]-minWidths[i+1]));
@@ -94,7 +94,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
   const measure=()=>Array.from(head.children,c=>Math.ceil(c.getBoundingClientRect().width));
   function resetWidths() { widths=null; store.set(widthKey,null); applyWidths(); }
   function resizeHandle(i) {
-    const h=el('span',{class:'f11-grip',role:'separator',tabindex:'0','aria-orientation':'vertical',
+    const h=el('span',{class:'files-grip',role:'separator',tabindex:'0','aria-orientation':'vertical',
       'aria-label':'Ширина столбца «'+columns[i]+'»',title:'Тяните для изменения ширины. Двойной щелчок сбросит размеры'});
     h.ondblclick=resetWidths;
     h.onkeydown=e=>{
@@ -114,7 +114,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
   }
   const sortButtons=columns.map((col,i)=>{
     const btn=button(col,null,()=>setSort(i));
-    btn.classList.add('f11-sort');
+    btn.classList.add('files-sort');
     const cell=head.children[i];
     cell.replaceChildren(btn,resizeHandle(i));
     if(!i)cell.prepend(all);
@@ -122,7 +122,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
   });
   const reset=button('Сбросить ширину столбцов',null,resetWidths);
   reset.textContent='Сбросить';
-  reset.classList.add('f11-reset'); head.lastElementChild.append(reset);
+  reset.classList.add('files-reset'); head.lastElementChild.append(reset);
   applyWidths();
   function setSort(i) {
     sort={col:i,dir:sort.col===i?-sort.dir:1};
@@ -145,11 +145,11 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
   const filesOnly=items=>items.length>0 && items.every(item=>!item.folder);
   function updateSelection() {
     if(!toolbar)return;
-    table.classList.toggle('f11-multiple',selected.size>1);
+    table.classList.toggle('files-multiple',selected.size>1);
     for(const item of entries) {
       const yes=selected.has(item.key);
       item.checkbox.checked=yes;
-      item.row.classList.toggle('f11-selected',yes);
+      item.row.classList.toggle('files-selected',yes);
       item.row.tabIndex=(item.key===cursor||(!cursor&&item===entries[0]))?0:-1;
     }
     for(const control of [all,allTiles]) {
@@ -157,11 +157,11 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
       control.indeterminate=!!selected.size&&selected.size<entries.length;
       control.disabled=!entries.length;
     }
-    const bar=$('.f11-selection',toolbar), chosenItems=chosen();
+    const bar=$('.files-selection',toolbar), chosenItems=chosen();
     bar.hidden=!selected.size;
-    $('.f11-bulk-print',bar).hidden=!filesOnly(chosenItems);
-    $('.f11-count',bar).textContent='Выбрано: '+selected.size;
-    const move=$('.f11-move',bar);
+    $('.files-bulk-print',bar).hidden=!filesOnly(chosenItems);
+    $('.files-count',bar).textContent='Выбрано: '+selected.size;
+    const move=$('.files-move',bar);
     if(move) {
       const protectedFolder=chosenItems.some(x=>x.folder&&x.data.system);
       move.disabled=protectedFolder||moving;
@@ -195,7 +195,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
   function zip(items) {
     const docs=documents(items);
     if(!docs.length)return toast('В выбранных папках нет документов');
-    return library11.download(docs);
+    return library.download(docs);
   }
 
   async function moveItems(items) {
@@ -242,23 +242,23 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
     const status=(undo?'Возвращено: ':'Перемещено: ')+moved.length+
       (errors.length?' · не удалось: '+errors.length+' ('+errors[0]+')':'');
     if(undo&&errors.length)throw Error(status);
-    if(!undo&&moved.length)library11.undo(status,()=>applyMoves(moved,true));
+    if(!undo&&moved.length)library.undo(status,()=>applyMoves(moved,true));
     else toast(status,!!errors.length);
   }
 
   function buildToolbar() {
-    toolbar=el('div',{class:'f11-toolbar'});
-    const actions=el('div',{class:'f11-selection',hidden:''});
+    toolbar=el('div',{class:'files-toolbar'});
+    const actions=el('div',{class:'files-selection',hidden:''});
     const bulkPrint=button('Печать','print',()=>print(chosen()),true);
-    bulkPrint.classList.add('f11-bulk-print');
-    actions.append(el('strong',{class:'f11-count','aria-live':'polite'}),
+    bulkPrint.classList.add('files-bulk-print');
+    actions.append(el('strong',{class:'files-count','aria-live':'polite'}),
       button('Скачать ZIP','zip',()=>zip(chosen()),true),bulkPrint);
     if(!readOnly()) {
       const move=button('Переместить','move',()=>moveItems(chosen()),true);
-      move.classList.add('f11-move'); actions.append(move);
+      move.classList.add('files-move'); actions.append(move);
     }
     actions.append(button('Снять выделение','close',clear));
-    const switcher=el('div',{class:'f11-switch',role:'group','aria-label':'Вид файлов'});
+    const switcher=el('div',{class:'files-switch',role:'group','aria-label':'Вид файлов'});
     for(const [mode,title] of [['list','Список'],['tiles','Плитки']]) {
       const btn=button(title,mode,()=>{
         if(view===mode)return;
@@ -269,8 +269,8 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
     }
     if(compact)switcher.append(compact);
     if(view==='tiles') {
-      const label=el('label',{class:'f11-select-all'});label.append(allTiles,'Все');
-      const options=el('select',{class:'f11-order','aria-label':'Порядок плиток'});
+      const label=el('label',{class:'files-select-all'});label.append(allTiles,'Все');
+      const options=el('select',{class:'files-order','aria-label':'Порядок плиток'});
       options.add(new Option('По умолчанию','-1'));
       columns.forEach((name,i)=>options.add(new Option(name,String(i))));
       options.value=String(sort.col);
@@ -293,7 +293,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
     const {folder,data,row}=item;
     const many=selected.has(item.key)&&selected.size>1;
     const items=many?chosen():[item];
-    const popup=menu=el('div',{class:'f11-menu',role:'menu','aria-label':'Действия с файлами'});
+    const popup=menu=el('div',{class:'files-menu',role:'menu','aria-label':'Действия с файлами'});
     popup.back=back;
     let parentItems, labelsButton;
     function position(focus) {
@@ -311,7 +311,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
       const b=button(label,icon,()=>{dismissMenu();return fn();},true);
       b.setAttribute('role','menuitem');popup.append(b);return b;
     }
-    function caption(text) {popup.append(el('div',{class:'f11-caption',text,title:text}));}
+    function caption(text) {popup.append(el('div',{class:'files-caption',text,title:text}));}
     function showLabels(scope='local') {
       if(!parentItems)parentItems=[...popup.children];
       popup.replaceChildren();
@@ -324,7 +324,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
       let active;
       if(readOnly())caption('У меня');
       else {
-        const scopes=el('div',{class:'f11-scopes',role:'group','aria-label':'Видимость'});
+        const scopes=el('div',{class:'files-scopes',role:'group','aria-label':'Видимость'});
         for(const [value,label] of [['local','У меня'],['shared','У всех']]) {
           const b=button(label,null,()=>showLabels(value));
           b.setAttribute('role','menuitemradio');
@@ -334,17 +334,17 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
         }
         popup.append(scopes);
       }
-      const meta=library11.meta(data,scope);
-      const pin=add(meta.pinned?'Открепить':'Закрепить',()=>library11.setMeta(data,scope,{pinned:!meta.pinned}),'pin');
+      const meta=library.meta(data,scope);
+      const pin=add(meta.pinned?'Открепить':'Закрепить',()=>library.setMeta(data,scope,{pinned:!meta.pinned}),'pin');
       pin.setAttribute('aria-label',pin.title+who);
-      const palette=el('div',{class:'f11-palette',role:'group','aria-label':'Цвет метки'});
+      const palette=el('div',{class:'files-palette',role:'group','aria-label':'Цвет метки'});
       for(const [color,title] of [...colors,['','Снять метку']]) {
         const b=button(title,color?null:'close',()=>{
           dismissMenu();
-          return library11.setMeta(data,scope,{color:color===meta.color?'':color});
+          return library.setMeta(data,scope,{color:color===meta.color?'':color});
         },false);
         if(color) {
-          b.classList.add('f11-hue');
+          b.classList.add('files-hue');
           b.style.setProperty('--hue',color);
           b.setAttribute('aria-pressed',String(meta.color===color));
         } else b.disabled=!meta.color;
@@ -370,9 +370,9 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
     if(many) {
       add('Снять выделение',clear,'close');
     } else {
-      if(!folder)add('Заметка',()=>library11.note(data),'note');
+      if(!folder)add('Заметка',()=>library.note(data),'note');
       labelsButton=button('Метки и закрепление','pin',()=>showLabels(),true);
-      labelsButton.classList.add('f11-labels');
+      labelsButton.classList.add('files-labels');
       labelsButton.setAttribute('role','menuitem');
       labelsButton.setAttribute('aria-haspopup','menu');
       popup.append(labelsButton);
@@ -384,12 +384,12 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
             if(b.title==='Переместить')continue;
             if(b.title==='Удалить')popup.append(el('hr'));
             const opt=add(b.title,()=>b.click());
-            if(b.title==='Удалить')opt.classList.add('f11-danger');
+            if(b.title==='Удалить')opt.classList.add('files-danger');
           }
         } else if(folder&&!data.system) {
           add('Переименовать',()=>renameFolder(data));
           popup.append(el('hr'));
-          add('Удалить',()=>deleteFolder(data)).classList.add('f11-danger');
+          add('Удалить',()=>deleteFolder(data)).classList.add('files-danger');
         }
       }
     }
@@ -402,8 +402,8 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
       if(e.key==='Escape'||e.key==='Tab')return dismissMenu(true);
       if(e.key==='ArrowRight'&&e.target===labelsButton)return showLabels();
       const horizontal=e.key==='ArrowLeft'||e.key==='ArrowRight';
-      if(horizontal&&e.target.closest('.f11-scopes'))return showLabels(e.key==='ArrowLeft'?'local':'shared');
-      const palette=horizontal&&e.target.closest('.f11-palette');
+      if(horizontal&&e.target.closest('.files-scopes'))return showLabels(e.key==='ArrowLeft'?'local':'shared');
+      const palette=horizontal&&e.target.closest('.files-palette');
       if(e.key==='ArrowLeft'&&parentItems&&!palette)return backToMenu();
       const options=[...(palette||popup).querySelectorAll('button:not(:disabled)')];
       if(e.key==='Home')return options[0].focus();
@@ -425,27 +425,27 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
   $('#folderList').addEventListener('scroll',()=>dismissMenu(),{passive:true});
 
   function badges(data,meta,sidebar=false) {
-    const group=el('span',{class:'f11-badges'});
+    const group=el('span',{class:'files-badges'});
     for(const scope of ['local','shared']) {
-      const props=library11.meta(data,scope);
+      const props=library.meta(data,scope);
       const who=scope==='local'?'у меня':'у всех';
-      if(props.pinned)group.append(el('span',{class:'f11-pin',title:'Закреплено '+who},svg('pin')));
+      if(props.pinned)group.append(el('span',{class:'files-pin',title:'Закреплено '+who},svg('pin')));
       if(props.color) {
         const valid=colors.find(([hex])=>hex===props.color);
         if(valid) {
-          const dot=el('span',{class:'f11-dot',title:'Метка '+who+' · '+valid[1]});
+          const dot=el('span',{class:'files-dot',title:'Метка '+who+' · '+valid[1]});
           dot.style.backgroundColor=props.color;group.append(dot);
         }
       }
     }
-    if(meta.note&&!sidebar)group.append(button('Заметка','note',()=>library11.note(data)));
+    if(meta.note&&!sidebar)group.append(button('Заметка','note',()=>library.note(data)));
     return group;
   }
   function afterSidebar() {
     const map=new Map(state.folders.map(f=>[f.id,f]));
     for(const node of $('#folderList').querySelectorAll('.folder-item')) {
       const f=map.get(node.dataset.id);if(!f)continue;
-      const meta=library11.meta(f);
+      const meta=library.meta(f);
       if(meta.color||meta.pinned) $('.fi-name',node).after(badges(f,meta,true));
     }
   }
@@ -476,7 +476,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
       try {
         if(doc.grid) {
           const first=await api('GET',url+'/grid?sheet=1&row=1&col=1',undefined,abort.signal);
-          const grid=el('div',{class:'f11-sheet'+(doc.kind==='txt'?' f11-lines':'')});
+          const grid=el('div',{class:'files-sheet'+(doc.kind==='txt'?' files-lines':'')});
           const values=new Map(first.cells.map(([row,col,value,formula])=>[row+':'+col,value||formula]));
           for(let i=1;i<=6;i++)for(let j=1;j<=(doc.kind==='txt'?1:4);j++)
             grid.append(el('span',{text:values.get(i+':'+j)||''}));
@@ -513,7 +513,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
     row.prepend(item.checkbox);
     if(meta.pinned||meta.color||meta.note)name.append(badges(data,meta));
     if(view==='tiles') {
-      const tile=el('div',{class:'f11-thumb','aria-hidden':'true'});
+      const tile=el('div',{class:'files-thumb','aria-hidden':'true'});
       tile.append($('.fr-icon',name));
       row.prepend(tile);
       if(!folder&&data.status==='indexed') {
@@ -525,11 +525,11 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
       const rect=b.getBoundingClientRect();
       showMenu(item,rect.right-220,rect.bottom+3,b);
     });
-    more.classList.add('f11-more');
+    more.classList.add('files-more');
     more.setAttribute('aria-haspopup','menu');
     if(!folder) {
       const output=button('Печать','print',()=>print([item]));
-      output.classList.add('f11-print');
+      output.classList.add('files-print');
       actions.prepend(output);
     }
     actions.append(more);
@@ -583,7 +583,7 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
   function afterRender() {
     dismissMenu();
     thumbs.disconnect();queue.clear();
-    for(const {row} of entries) $('.f11-thumb',row)?.loading?.abort();
+    for(const {row} of entries) $('.files-thumb',row)?.loading?.abort();
     const here=state.cur+':'+!!state.attention;
     if(context!==here) {
       context=here;selected.clear();cursor=anchor='';table.scrollTop=0;
@@ -595,19 +595,19 @@ function createFiles11({state,store,api,toast,el,$,refresh,render,printDesk,libr
       const data=folder?folders.get(row.dataset.id):docs.get(row.dataset.doc);
       if(!data)continue;
       const key=itemKey(folder,data.id);
-      entries.push({key,row,data,folder,meta:library11.meta(data)});
+      entries.push({key,row,data,folder,meta:library.meta(data)});
     }
     const visible=new Set(entries.map(x=>x.key));
     for(const key of selected)if(!visible.has(key))selected.delete(key);
     if(!visible.has(cursor))cursor='';
     if(!visible.has(anchor))anchor='';
-    table.classList.toggle('f11-tiles',view==='tiles'&&entries.length>0);
-    table.classList.add('f11');
+    table.classList.toggle('files-tiles',view==='tiles'&&entries.length>0);
+    table.classList.add('files');
     sortButtons.forEach((btn,i)=>{
       const arrow=sort.col===i?(sort.dir===1?' ↑':' ↓'):'';
       btn.textContent=columns[i]+arrow;
       btn.title=columns[i]+(arrow===' ↑'?' по возрастанию':arrow?' по убыванию':'');
-      btn.classList.toggle('f11-ordered',!!arrow);
+      btn.classList.toggle('files-ordered',!!arrow);
     });
     head.hidden=view==='tiles'||!entries.length;
     entries.sort(compare);

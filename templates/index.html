@@ -6,11 +6,11 @@
 <title>{{ app_name }}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/library11.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/files11.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/filter11.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/library.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/files.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/filter.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/techsearch.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/viewer11.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/viewer.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/print.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/tableview.css') }}">
 </head>
@@ -54,7 +54,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM16 11.5h2"/></svg>
         <span>Комплект</span><b id="hbPrintCount">0</b>
       </button>
-      <button class="icon-btn" type="button" id="compact11" title="Компактный режим" aria-label="Компактный режим" aria-pressed="false">
+      <button class="icon-btn" type="button" id="compactBtn" title="Компактный режим" aria-label="Компактный режим" aria-pressed="false">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 5h18M3 10h18M3 15h18M3 20h18"/></svg>
       </button>
       <button class="icon-btn" id="settingsBtn" type="button" title="Настройки" aria-label="Настройки">
@@ -66,9 +66,9 @@
   <div class="body-row">
     <aside class="sidebar">
       <nav class="folder-list" id="folderList"></nav>
-      <div class="hb11-side">
+      <div class="library-side">
         <button id="myNotes" type="button"><svg viewBox="0 0 24 24"><path d="M5 3h14v13l-5 5H5zM14 21v-5h5M8 8h8M8 12h5"/></svg>Мои заметки</button>
-        <button id="bin11" type="button"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 3h6M6 6l1 15h10l1-15M10 10v7M14 10v7"/></svg>Корзина</button>
+        <button id="trashBtn" type="button"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 3h6M6 6l1 15h10l1-15M10 10v7M14 10v7"/></svg>Корзина</button>
       </div>
       <div class="storage-note">
         <div class="storage-bar"><div class="storage-fill" id="stFill" style="width:0%"></div></div>
@@ -93,7 +93,7 @@
         </div>
       </div>
       <div class="toolbar-info" id="toolbarInfo">
-        <div id="diskAlert" class="hb11-alert" role="alert" hidden>На диске мало места. Перед загрузкой освободите место.</div>
+        <div id="diskAlert" class="library-alert" role="alert" hidden>На диске мало места. Перед загрузкой освободите место.</div>
         <div id="queueStatus" role="status" hidden></div>
       </div>
       <div class="file-table" id="fileTable">
@@ -110,15 +110,15 @@
 
 <div id="viewerHost"></div>
 <div id="dialogHost"></div>
-<div id="undo11" role="status" hidden></div>
+<div id="undoBar" role="status" hidden></div>
 <div class="toast" id="toast" hidden></div>
 
 <script src="{{ url_for('static', filename='js/workspace.js') }}"></script>
-<script src="{{ url_for('static', filename='js/library11.js') }}"></script>
-<script src="{{ url_for('static', filename='js/files11.js') }}"></script>
-<script src="{{ url_for('static', filename='js/filter11.js') }}"></script>
+<script src="{{ url_for('static', filename='js/library.js') }}"></script>
+<script src="{{ url_for('static', filename='js/files.js') }}"></script>
+<script src="{{ url_for('static', filename='js/filter.js') }}"></script>
 <script src="{{ url_for('static', filename='js/techsearch.js') }}"></script>
-<script src="{{ url_for('static', filename='js/viewer11.js') }}"></script>
+<script src="{{ url_for('static', filename='js/viewer.js') }}"></script>
 <script src="{{ url_for('static', filename='js/print.js') }}"></script>
 <script src="{{ url_for('static', filename='js/tableview.js') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>

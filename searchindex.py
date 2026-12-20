@@ -1449,8 +1449,8 @@ def reset_all():
                 or con.execute("SELECT 1 FROM hb_edits LIMIT 1").fetchone()
                 or con.execute("SELECT 1 FROM meta WHERE key='trash:used'").fetchone()):
             _backup_before_switch(con)
-        import trash11
-        trash11.reset(con)
+        import trash
+        trash.reset(con)
         con.execute("DELETE FROM hb_labels")
         for t in ("chunks_fts", "chunks", "pages", "docs", "folders", "meta", "hb_jobs", "hb_links", "hb_sheets", "hb_edits"):
             con.execute(f"DELETE FROM {t}")

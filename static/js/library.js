@@ -1,5 +1,5 @@
 /* Local reading preferences stay in this browser. Shared pins go through the server. */
-function createLibrary11({state, store, api, toast, el, $, refresh, render, viewer11, desk, printDesk, current, open}) {
+function createLibrary({state, store, api, toast, el, $, refresh, render, viewer, desk, printDesk, current, open}) {
   const kind = item => Object.hasOwn(item, 'parent') ? 'folder' : 'doc';
   const key = item => 'hb-pref:' + kind(item) + ':' + item.id;
   const local = item => store.get(key(item), {}) || {};
@@ -16,7 +16,7 @@ function createLibrary11({state, store, api, toast, el, $, refresh, render, view
     return b;
   };
   function panel(title) {
-    const box = el('dialog',{class:'workbox hb11-dialog','aria-label':title});
+    const box = el('dialog',{class:'workbox library-dialog','aria-label':title});
     const head = el('header');
     const close = button('×',()=>box.requestClose ? box.requestClose() :
       box.dispatchEvent(new Event('cancel',{cancelable:true})) && box.close());
@@ -34,7 +34,7 @@ function createLibrary11({state, store, api, toast, el, $, refresh, render, view
     const operation=latest;
     latest=null;
     clearInterval(timer);
-    $('#undo11').hidden=true;
+    $('#undoBar').hidden=true;
     try {
       await operation.run();
       await refresh({quiet:true});
@@ -43,7 +43,7 @@ function createLibrary11({state, store, api, toast, el, $, refresh, render, view
   }
   function undo(message,run) {
     clearInterval(timer);
-    const box=$('#undo11'), end=Date.now()+10000;
+    const box=$('#undoBar'), end=Date.now()+10000;
     latest={run,end};
     box.hidden=false;
     const cancel=button('Отменить',performUndo);
@@ -94,8 +94,8 @@ function createLibrary11({state, store, api, toast, el, $, refresh, render, view
       if(dirty)await setMeta(doc,'local',{note:field.value.trim()});
       dirty=false;box.close();
     };
-    const footer=el('div',{class:'hb11-buttons'});
-    const save=button('Сохранить',submit,'hb11-primary');
+    const footer=el('div',{class:'library-buttons'});
+    const save=button('Сохранить',submit,'library-primary');
     if(original)footer.append(button('Удалить',async()=>{
       if(confirm('Удалить личную заметку?')){field.value='';update();await submit();}
     }));
@@ -135,20 +135,20 @@ function createLibrary11({state, store, api, toast, el, $, refresh, render, view
       list.replaceChildren();
       const empty=()=>{if(!list.childElementCount)list.textContent='Корзина пуста';};
       for(const entry of rows){
-        const item=el('section',{class:'hb11-entry'});
+        const item=el('section',{class:'library-entry'});
         const info=el('div');
         info.append(el('strong',{text:entry.name}),el('small',{text:(entry.kind==='folder'?'Папка · файлов '+entry.count:'Файл')+' · '+new Date(entry.deleted_at).toLocaleString('ru-RU')}));
         const btn=button('Восстановить',async()=>{
           btn.disabled=true;
           try {
             await restore(entry.id); item.remove(); empty();
-            if(latest){latest=null;clearInterval(timer);$('#undo11').hidden=true;}
+            if(latest){latest=null;clearInterval(timer);$('#undoBar').hidden=true;}
             await refresh({quiet:true});
             toast('Восстановлено');
           } catch(e) {
             btn.disabled=false;
-            let err=info.querySelector('.hb11-alert');
-            if(!err){err=el('small',{class:'hb11-alert'});info.append(err);}
+            let err=info.querySelector('.library-alert');
+            if(!err){err=el('small',{class:'library-alert'});info.append(err);}
             err.textContent=e.message;
           }
         });
@@ -197,23 +197,22 @@ function createLibrary11({state, store, api, toast, el, $, refresh, render, view
       ['Esc','Закрыть окно или выйти из просмотра'],['?','Показать горячие клавиши']
     ];
     for(const [combo,description] of bindings){
-      const line=el('div',{class:'hb11-shortcut'});
+      const line=el('div',{class:'library-shortcut'});
       line.append(el('span',{text:description}),el('kbd',{text:combo}));box.append(line);
     }
     box.append(el('p',{text:'Сочетания с буквами работают и при русской раскладке.'}));
   }
   function compact(checked){
-    document.body.classList.toggle('hb11-compact',checked);
-    $('#compact11').setAttribute('aria-pressed',String(checked));
+    document.body.classList.toggle('library-compact',checked);
+    $('#compactBtn').setAttribute('aria-pressed',String(checked));
     store.set('hb-compact',checked);
   }
   function start(files){
     $('#hbPrintSet').onclick=()=>printDesk.basket();
     $('#myNotes').onclick=notes;
-    $('#bin11').hidden=state.cfg.read_only;
-    $('#bin11').onclick=trash;
-    $('#keys11')?.remove();
-    $('#compact11').onclick=()=>compact(!document.body.classList.contains('hb11-compact'));
+    $('#trashBtn').hidden=state.cfg.read_only;
+    $('#trashBtn').onclick=trash;
+    $('#compactBtn').onclick=()=>compact(!document.body.classList.contains('library-compact'));
     compact(!!store.get('hb-compact',false));
     window.addEventListener('beforeunload',e=>{
       if(dirty||$('#dialogHost .dialog[data-dirty]')){e.preventDefault();e.returnValue='';}
@@ -234,8 +233,8 @@ function createLibrary11({state, store, api, toast, el, $, refresh, render, view
       else if(!ctrl&&!e.altKey){
         if(e.code==='Space'&&!v&&!e.target.closest('button,a')){
           const doc=files.activeDoc();
-          if(doc)act(()=>viewer11.quick(doc));
-        } else if(e.code==='KeyF'&&v)act(()=>viewer11.fullscreen());
+          if(doc)act(()=>viewer.quick(doc));
+        } else if(e.code==='KeyF'&&v)act(()=>viewer.fullscreen());
         else if(e.key==='?' || (e.shiftKey&&e.code==='Slash'))act(shortcuts);
       }
     },true);

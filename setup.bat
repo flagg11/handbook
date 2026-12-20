@@ -103,7 +103,7 @@ echo      Tesseract found.
 echo.
 echo Optional tools for additional formats:
 echo      LibreOffice Writer and Impress for DOC, ODT, RTF, PPT, PPTX and ODP.
-echo      DjVuLibre with ddjvu on PATH for DjVu. See docs\formats-1.2.md.
+echo      DjVuLibre with ddjvu on PATH for DjVu. See docs\formats.md.
 echo.
 
 echo Setup finished.

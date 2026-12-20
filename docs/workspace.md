@@ -1,6 +1,6 @@
 # Рабочее пространство Handbook 1.2.1
 
-[Что нового](release-1.2.1.md) · [Настройка](configuration.md) · [Поиск по параметрам](technical-search.md) · [Таблицы](tables-1.2.md) · [Форматы](formats-1.2.md)
+[Что нового](release-1.2.1.md) · [Настройка](configuration.md) · [Поиск по параметрам](technical-search.md) · [Таблицы](tables.md) · [Форматы](formats.md)
 
 ## Запуск
 
@@ -10,7 +10,7 @@
 
 При [обновлении с 1.1](configuration.md#переход-с-11-на-120) остановите сервер, сохраните копию данных, настроек и оригиналов, затем обновите зависимости. Первый раз откройте библиотеку в режиме записи. Индекс параметров строится по сохранённому тексту и таблицам с учётом исправлений. Путь к существующей библиотеке сохраняется.
 
-Если подключена папка, проверьте, какие [новые типы файлов](formats-1.2.md) в ней есть. При сканировании они могут попасть в общий поиск. Перед открытием сетевого доступа проверьте очередь и ошибки в **Инструменты → Центр управления**.
+Если подключена папка, проверьте, какие [новые типы файлов](formats.md) в ней есть. При сканировании они могут попасть в общий поиск. Перед открытием сетевого доступа проверьте очередь и ошибки в **Инструменты → Центр управления**.
 
 ## Безопасная проверка на примерах
 
@@ -91,14 +91,14 @@
 Используйте копию без рабочей конфигурации и активированное окружение проекта. Для проверки автосортировки, поиска по параметрам, таблиц и дополнительных форматов выполните
 
 ```bash
-python -m unittest tools.test_techsearch tools.test_tableview tools.test_formats12 tools.test_autosort tools.test_autosort_queue
+python -m unittest tools.test_techsearch tools.test_tableview tools.test_formats tools.test_autosort tools.test_autosort_queue
 ```
 
 Для полного набора серверных тестов перейдите в каталог `tools`. Оттуда тесты библиотеки смогут загрузить общий модуль `test_security`.
 
 ```bash
 cd tools
-python -m unittest test_workspace test_filter11 test_pdf_grid test_print test_library11 test_trash11 test_settings test_security test_techsearch test_tableview test_formats12 test_autosort test_autosort_queue
+python -m unittest test_workspace test_filter test_pdf_grid test_print test_library test_trash test_settings test_security test_techsearch test_tableview test_formats test_autosort test_autosort_queue
 cd ..
 ```
 

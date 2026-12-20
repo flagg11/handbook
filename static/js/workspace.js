@@ -1,5 +1,5 @@
 /* One live viewer. Tabs contain only serializable navigation state. */
-function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,open,close,position,refresh,search,actions11}) {
+function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,open,close,position,refresh,search,libraryActions}) {
   const tabs = new Map(), bar = el('nav',{class:'desk','aria-label':'Открытые документы'});
   const closed = [];
   const bookKey = 'hb-marks', sessionKey = 'hb-session';
@@ -198,12 +198,12 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     // The library sidebar already exposes notes and trash on wide screens.
     const sidebarVisible=()=>!v && !!$('#myNotes').getClientRects().length;
     const actions=[];
-    if(actions11.hasBasket())actions.push(button('Комплект печати',()=>{m.close();actions11.print();}));
+    if(libraryActions.hasBasket())actions.push(button('Комплект печати',()=>{m.close();libraryActions.print();}));
     if(!sidebarVisible()){
-      actions.push(button('Мои заметки',()=>{m.close();actions11.notes();}));
-      if(!state.cfg.read_only)actions.push(button('Корзина',()=>{m.close();actions11.trash();}));
+      actions.push(button('Мои заметки',()=>{m.close();libraryActions.notes();}));
+      if(!state.cfg.read_only)actions.push(button('Корзина',()=>{m.close();libraryActions.trash();}));
     }
-    actions.push(button('Горячие клавиши',()=>{m.close();actions11.shortcuts();}));
+    actions.push(button('Горячие клавиши',()=>{m.close();libraryActions.shortcuts();}));
     group('Действия',...actions);
     const session=[button(restoring?'Отключить восстановление':'Восстанавливать сеанс',()=>{
       restoring=!restoring;store.set('hb-restore',restoring);save();tools();

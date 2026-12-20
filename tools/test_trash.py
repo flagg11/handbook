@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp:
     config = settings.load(Path(tmp), {})
     with patch.object(settings, "load", return_value=config):
         import app as hb
-        import trash11
+        import trash
 
 
 class Trash(unittest.TestCase):
@@ -132,23 +132,23 @@ class Trash(unittest.TestCase):
         # Simulate loss of the process between rename and the database commit.
         key = "a" * 32
         with hb.index.connect() as c:
-            trash11._init(c)
-            src, dst = trash11._move_intent(hb, c, key, hb.index.get_document("first"), False)
+            trash._init(c)
+            src, dst = trash._move_intent(hb, c, key, hb.index.get_document("first"), False)
         os.rename(src, dst)
         # In read-only mode recovery itself must not move anything on disk.
         with patch.object(hb, "CONFIG", replace(config, read_only=True)), \
                 patch.object(hb.index, "READ_ONLY", True):
-            trash11.recover(hb)
+            trash.recover(hb)
             self.assertFalse(path.exists())
             self.assertTrue(dst.is_file())
-        trash11.recover(hb)
+        trash.recover(hb)
         self.assertTrue(path.is_file())
         trash_id = self.remove("first")
         with hb.index.connect() as c:
-            obj = trash11._entity(c, "doc", "first", trash_id)
-            src, dst = trash11._move_intent(hb, c, trash_id, obj, True)
+            obj = trash._entity(c, "doc", "first", trash_id)
+            src, dst = trash._move_intent(hb, c, trash_id, obj, True)
         os.rename(src, dst)
-        trash11.recover(hb)
+        trash.recover(hb)
         self.assertFalse(path.exists())
         self.restore(trash_id)
         self.assertTrue(path.is_file())
@@ -180,7 +180,7 @@ class Trash(unittest.TestCase):
             self.assertFalse(self.client.get("/api/uploads").json[0]["pinned"])
             self.assertEqual(self.client.get("/api/trash").status_code, 403)
         hb.index.init_db()
-        trash11.recover(hb)
+        trash.recover(hb)
         self.assertEqual(self.client.get("/api/trash").json, [])
         label = {"pinned": True, "color": "#123456"}
         for obj in ("doc/a", "folder/" + fid):
@@ -188,7 +188,7 @@ class Trash(unittest.TestCase):
         key = self.remove(fid, True)
         self.assertEqual(self.client.patch("/api/labels/doc/a", json={"pinned": False}).status_code, 404)
         hb.index.init_db()
-        trash11.recover(hb)
+        trash.recover(hb)
         self.restore(key)
         self.assertTrue(path.is_file())
         self.assertEqual(legacy.read_bytes(), b"legacy")
@@ -258,7 +258,7 @@ class Trash(unittest.TestCase):
     def test_rename_failure(self):
         self.cfg["mode"] = "storage"
         path = self.doc("a", self.folder())
-        with patch.object(trash11.os, "rename", side_effect=PermissionError):
+        with patch.object(trash.os, "rename", side_effect=PermissionError):
             self.assertEqual(self.client.delete("/api/upload/a").status_code, 400)
         self.assertTrue(hb.index.get_document("a"))
         self.assertTrue(path.is_file())
