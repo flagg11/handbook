@@ -38,6 +38,7 @@ function createLibrary({state, store, api, toast, el, $, refresh, render, viewer
     try {
       await operation.run();
       await refresh({quiet:true});
+      $('#undoBar').dispatchEvent(new Event('undone',{bubbles:true}));
       toast('Действие отменено');
     } catch(e) { error(e); }
   }
@@ -231,7 +232,7 @@ function createLibrary({state, store, api, toast, el, $, refresh, render, viewer
       if(e.altKey&&e.code==='Digit0')act(()=>desk.reopen());
       else if(ctrl&&e.code==='KeyZ'&&latest)act(performUndo);
       else if(!ctrl&&!e.altKey){
-        if(e.code==='Space'&&!v&&!e.target.closest('button,a')){
+        if(e.code==='Space'&&!v&&!e.target.closest('button,a,[role=button]')){
           const doc=files.activeDoc();
           if(doc)act(()=>viewer.quick(doc));
         } else if(e.code==='KeyF'&&v)act(()=>viewer.fullscreen());

@@ -111,3 +111,10 @@
   .viewer-bar { padding-inline:8px }
   .viewer-quick footer { padding-inline:5px;gap:4px;font-size:12px }
 }
+@media(max-width:680px){
+  .viewer-bar {flex-wrap:wrap; gap:4px; padding:4px 8px}
+  .viewer-bar button {font-size:12px; padding-inline:7px}
+  #vNote {font-size:0; gap:0}
+  #viewerHost .v-pane-head {padding:5px 9px; font-size:12px}
+  #viewerHost .viewer-flow #vParse .sheet {padding:18px 16px; font-size:calc(16px * var(--reader-zoom,1))}
+}

@@ -7,6 +7,9 @@
 .filing-body {min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px 8px 0 0}
 .filing footer,.filing-controls {justify-content:space-between}
 .filing footer {border-top:1px solid var(--border);padding-top:12px}
+.filing #undoBar {position:static;flex:none;max-width:100%;margin:6px 0;gap:6px;padding:4px 8px;box-shadow:none}
+.filing #undoBar button {margin:0}
+.filing #undoBar span {white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;font-size:13px;line-height:1.35}
 .filing button.filing-primary {background:var(--accent);color:var(--accent-fg);padding:9px 16px}
 .filing button:disabled {opacity:.55;cursor:default}
 .filing input[type=checkbox] {width:17px;height:17px;vertical-align:middle;accent-color:var(--accent)}

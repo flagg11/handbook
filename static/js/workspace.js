@@ -8,6 +8,7 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
   const report = e => toast(e.message,true);
   function button(text,action,title=text) {
     const b = el('button',{type:'button',text,title});
+    if(['×','☆','←','→','↑','↓'].includes(text) && title!==text)b.setAttribute('aria-label',title);
     b.onclick = () => Promise.resolve().then(action).catch(report);
     return b;
   }
@@ -70,12 +71,29 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
       const d=state.docs.find(x=>x.id===id);
       const item=el('div',{class:'tab'+(selected===id?' chosen':'')});
       item.append(button(d?.name||'Недоступен',()=>visit(p)),button('×',()=>remove(id),'Закрыть вкладку'));
+      if(id===selected)item.firstElementChild.setAttribute('aria-current','page');
       item.onauxclick=e=>{if(e.button===1)remove(id);};
       rail.append(item);
     }
     bar.append(rail);
-    if(selected) bar.append(button('☆',bookmark,'Добавить закладку'),button('Цитата',cite),button('Ссылка',()=>copy(link(loc()))));
-    bar.append(button('Закладки',marks),button('Инструменты',tools));
+    if(tabs.size>1) {
+      const chooser=el('select',{class:'desk-tabs','aria-label':'Открытые вкладки'});
+      if(!selected)chooser.add(new Option('Вкладки · '+tabs.size,''));
+      for(const [id] of tabs){
+        const doc=state.docs.find(d=>d.id===id);
+        chooser.add(new Option(doc?.name||'Недоступен',id,false,id===selected));
+      }
+      chooser.onchange=()=>{if(chooser.value)visit(tabs.get(chooser.value));};
+      bar.append(chooser);
+    }
+    if(selected) {
+      const actions=el('div',{class:'desk-doc-actions'});
+      actions.append(button('☆',bookmark,'Добавить закладку'),button('Цитата',cite),button('Ссылка',()=>copy(link(loc()))));
+      bar.append(actions);
+    }
+    const saved=button('Закладки',marks);
+    saved.classList.add('desk-saved');
+    bar.append(saved,button('Инструменты',tools));
     $('.chosen',rail)?.scrollIntoView({block:'nearest',inline:'nearest'});
   }
   function enter(v) {
@@ -198,6 +216,11 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     // The library sidebar already exposes notes and trash on wide screens.
     const sidebarVisible=()=>!v && !!$('#myNotes').getClientRects().length;
     const actions=[];
+    if(!$('.desk-saved',bar).getClientRects().length)actions.push(button('Закладки',marks));
+    if(v&&!$('.desk-doc-actions',bar)?.getClientRects().length){
+      actions.push(button('Добавить закладку',()=>{m.close();bookmark();}),
+        button('Цитата',()=>{m.close();cite();}),button('Ссылка',()=>{m.close();copy(link(loc()));}));
+    }
     actions.push(button('Автосортировка',()=>{m.close();libraryActions.filing();}));
     if(libraryActions.hasBasket())actions.push(button('Комплект печати',()=>{m.close();libraryActions.print();}));
     if(!sidebarVisible()){
@@ -233,17 +256,22 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     const g=v.grid={page:1,row:1,col:1};
     const host=$('#viewerHost');
     host.innerHTML='<div class="viewer workbook"><div class="v-top"><b class="v-title"></b><input id="cellAddr" aria-label="Адрес ячейки"><input id="vFind" type="search" placeholder="По всем листам"><span id="matches"></span></div><div class="formula"></div><div class="gridView" tabindex="0"></div><div class="sheetTabs"></div></div>';
-    $('.v-title',host).textContent=v.doc.name;
+    $('.v-title',host).title=$('.v-title',host).textContent=v.doc.name;
     const top=$('.v-top',host), addr=$('#cellAddr'), find=$('#vFind'), area=$('.gridView'), foot=$('.sheetTabs');
     let seq=0,found=[],index=-1,timer,findSeq=0;
     find.value=v.q;
+    find.setAttribute('aria-label','Поиск по всем листам');
+    const findGroup=el('div',{class:'sheet-find',role:'search'});
+    top.append(findGroup);
+    const prevHit=button('↑',()=>step(-1),'Предыдущее'), nextHit=button('↓',()=>step(1),'Следующее');
+    findGroup.append(find,$('#matches',top),prevHit,nextHit);
+    prevHit.disabled=nextHit.disabled=true;
     if(v.doc.kind!=='txt')top.append(button('Открыть таблицу',()=>openTableView({
       doc:v.doc,sheet:g.page,row:g.row,col:g.col,signal:v.abort.signal,
       matches:(v.techMatches || []).filter(m=>m.page===g.page),
       source:({page,row,col})=>jump(page,row,col).catch(report)
     }),'Сортировка, фильтры и выделение диапазонов'));
-    top.append(button('↑',()=>step(-1),'Предыдущее'),button('↓',()=>step(1),'Следующее'),
-      button('Копировать',()=>copy(v.value||'')),el('a',{href:v.doc.url,download:'',text:'Оригинал'}),button('×',()=>remove(v.doc.id),'Закрыть'));
+    top.append(button('Копировать',()=>copy(v.value||'')),el('a',{href:v.doc.url,download:'',text:'Оригинал'}),button('×',()=>remove(v.doc.id),'Закрыть'));
     async function jump(page,row,col) {
       const sheet=sheets[page-1];
       if(!sheet||row<1||row>sheet.rows||col<1||col>sheet.cols)return toast('Адрес вне листа',true);
@@ -287,11 +315,18 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
         area.replaceChildren(table);
         foot.replaceChildren();
         const move=(r,c)=>jump(page,Math.max(1,Math.min(sheet.rows,r)),Math.max(1,Math.min(sheet.cols,c)));
-        foot.append(button('←',()=>move(g.row,c0-12)),button('→',()=>move(g.row,c0+12)),
-          button('Назад',()=>move(r0-60,g.col)),el('span',{text:r0+'–'+endR+' из '+sheet.rows+' · '+letters(c0)+'–'+letters(endC)+' из '+letters(sheet.cols)}),
-          button('Далее',()=>move(r0+60,g.col)));
+        const nav=(label,title,disabled,fn)=>{
+          const b=button(label,fn,title);b.disabled=disabled;return b;
+        };
+        if(sheet.cols>12)foot.append(nav('←','Предыдущие столбцы',c0===1,()=>move(g.row,c0-12)),
+          nav('→','Следующие столбцы',endC===sheet.cols,()=>move(g.row,c0+12)));
+        if(sheet.rows>60)foot.append(nav('Назад','Предыдущие строки',r0===1,()=>move(r0-60,g.col)));
+        foot.append(el('span',{text:r0+'–'+endR+' из '+sheet.rows+' · '+letters(c0)+'–'+letters(endC)+' из '+letters(sheet.cols)}));
+        if(sheet.rows>60)foot.append(nav('Далее','Следующие строки',endR===sheet.rows,()=>move(r0+60,g.col)));
         for(const s of sheets){
-          const b=button(s.name,()=>jump(s.page,1,1)); if(s.page===page)b.className='chosen';foot.append(b);
+          const b=button(s.name,()=>jump(s.page,1,1));
+          if(s.page===page){b.className='chosen';b.setAttribute('aria-current','page');}
+          foot.append(b);
         }
       }
       const merge=v.covered.get(row+':'+col);
@@ -308,7 +343,7 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     }
     function step(delta){
       if(!found.length)return;
-      index=(index+delta+found.length)%found.length;
+      index=index<0 && delta<0 ? found.length-1 : (index+delta+found.length)%found.length;
       $('#matches').textContent=(index+1)+' / '+found.length+(found.length===500?'+':'');
       return jump(...found[index]);
     }
@@ -317,14 +352,17 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
       const results=v.q.trim()?await api('GET','/api/docs/'+v.doc.id+'/cells?q='+encodeURIComponent(v.q),undefined,v.abort.signal):[];
       if(token!==findSeq||current()!==v)return;
       found=results;
+      prevHit.disabled=nextHit.disabled=!found.length;
       index=found.findIndex(a=>a.join()===[g.page,g.row,g.col].join());
       $('#matches').textContent=v.q?found.length+' совп.':'';
       if(go){index=-1;await step(1);}
     }
     find.oninput=()=>{
+      ++findSeq;
+      prevHit.disabled=nextHit.disabled=true;
+      found=[];index=-1;$('#matches').textContent='';
       if(v.techMatches){
         v.techMatches=null;
-        found=[];index=-1;$('#matches').textContent='';
         area.querySelectorAll('.tech-row,.tech-cell').forEach(n=>n.classList.remove('tech-row','tech-cell'));
       }
       v.q=find.value;clearTimeout(timer);timer=setTimeout(()=>findAll(true).catch(report),240);
@@ -347,6 +385,7 @@ function createWorkspace({seamlessCopy,$,el,esc,store,api,toast,state,current,op
     if(current()!==v)return;
     if(v.techMatches){
       found=v.techMatches.map(m=>[m.page,m.row,m.col]);
+      prevHit.disabled=nextHit.disabled=!found.length;
       index=0;
       $('#matches').textContent='1 / '+found.length;
     }else if(v.q)await findAll(!p.row);

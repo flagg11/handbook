@@ -1,7 +1,7 @@
 /* Selection lives only in the current list. Tags and pins use the
    same metadata as search. All operations act on IDs, never on displayed names. */
 function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,library,moveDocDialog,
-                        pickFolder,descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,preview}) {
+                        pickFolder,descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,reparseFolder,preview}) {
   const table=$('#fileTable'), rows=$('#fileRows'), head=$('.file-row--head',table);
   // renderMain clears toolbarInfo. Reuse the original button and its handler.
   const compact=$('#compactBtn');
@@ -11,6 +11,11 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
   const columns=['Название','Статус','Размер','Изменён'];
   const collator=new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
   const icons={
+    open:'<path d="M13 4h7v7m0-7L10 14m9 0v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
+    preview:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+    edit:'<path d="m15 5 4 4M4 20l5-1L21 7l-4-4L5 15z"/>',
+    trash:'<path d="M3 6h18M9 6V3h6v3m-9 0 1 15h10l1-15m-8 4v7m4-7v7"/>',
+    redo:'<path d="M4 11a8 8 0 1 1 2 7M4 4v7h7"/>',
     list:'<path d="M9 6h12M9 12h12M9 18h12M3 6h2m-2 6h2m-2 6h2"/>',
     tiles:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     print:'<path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 13h12v8H6zM17 10.5h1"/>',
@@ -270,14 +275,20 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
     if(compact)switcher.append(compact);
     if(view==='tiles') {
       const label=el('label',{class:'files-select-all'});label.append(allTiles,'Все');
-      const options=el('select',{class:'files-order','aria-label':'Порядок плиток'});
+      toolbar.append(label);
+    }
+    {
+      const order=el('div',{class:'files-order-group'+(view==='list'?' files-order-narrow':'')});
+      const options=el('select',{class:'files-order','aria-label':view==='tiles'?'Порядок плиток':'Сортировка списка'});
       options.add(new Option('По умолчанию','-1'));
       columns.forEach((name,i)=>options.add(new Option(name,String(i))));
       options.value=String(sort.col);
       options.onchange=()=>setSort(Number(options.value));
-      const direction=button(sort.dir===1?'По убыванию':'По возрастанию',null,()=>setSort(sort.col===-1?0:sort.col));
+      const direction=button(sort.dir===1?'По убыванию':'По возрастанию',null,()=>setSort(sort.col));
+      direction.disabled=sort.col===-1;
       direction.textContent=sort.dir===1?'↑':'↓';
-      toolbar.append(label,options,direction);
+      order.append(options,direction);
+      toolbar.append(order);
     }
     toolbar.append(actions,switcher); $('#toolbarInfo').append(toolbar);
   }
@@ -290,16 +301,41 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
   }
   function showMenu(item,x,y,back) {
     dismissMenu();
-    const {folder,data,row}=item;
+    const {folder}=item;
+    let {data,row}=item;
     const many=selected.has(item.key)&&selected.size>1;
     const items=many?chosen():[item];
     const popup=menu=el('div',{class:'files-menu',role:'menu','aria-label':'Действия с файлами'});
     popup.back=back;
+    const sidebar=back.classList.contains('folder-item'), more=back.classList.contains('files-more');
+    const location=context;
+    // Polling replaces the list even when only an unrelated job has changed.
+    // Keep the open menu and keyboard focus, but bind actions to the new rows.
+    popup.sync=()=>{
+      if(context!==location)return dismissMenu();
+      const current=new Map(entries.map(x=>[x.key,x]));
+      const node=sidebar && Array.from($('#folderList').querySelectorAll('.folder-item'))
+        .find(n=>n.dataset.id===data.id);
+      if(sidebar&&!node)return dismissMenu();
+      if(sidebar&&!many&&!current.has(item.key)){
+        const fresh=state.folders.find(f=>f.id===data.id);
+        if(fresh)current.set(item.key,{key:item.key,data:fresh,folder:true});
+      }
+      const fields=['name','folder','parent','system','status','revision','auto','needs_review','pinned','color'];
+      for(let i=0;i<items.length;i++){
+        const next=current.get(items[i].key);
+        if(!next||fields.some(k=>items[i].data[k]!==next.data[k]))return dismissMenu();
+        items[i]=next;
+      }
+      ({data,row}=current.get(item.key));
+      popup.back=sidebar?node:more?$('.files-more',row):row;
+    };
     let parentItems, labelsButton;
     function position(focus) {
-      popup.style.left=Math.max(6,Math.min(innerWidth-popup.offsetWidth-6,x))+'px';
+      popup.style.left=Math.max(6,Math.min(innerWidth-popup.offsetWidth-6,more?x-popup.offsetWidth:x))+'px';
       popup.style.top=Math.max(6,Math.min(innerHeight-popup.offsetHeight-6,y))+'px';
-      focus.focus();
+      popup.scrollTop=0;
+      focus.focus({preventScroll:true});
     }
     function backToMenu() {
       popup.replaceChildren(...parentItems);
@@ -308,7 +344,7 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
       position(labelsButton);
     }
     function add(label,fn,icon=null) {
-      const b=button(label,icon,()=>{dismissMenu();return fn();},true);
+      const b=button(label,icon,()=>{dismissMenu(true);return fn();},true);
       b.setAttribute('role','menuitem');popup.append(b);return b;
     }
     function caption(text) {popup.append(el('div',{class:'files-caption',text,title:text}));}
@@ -357,8 +393,8 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
     }
     caption(many?'Выбрано: '+items.length:data.name);
     if(!many) {
-      add('Открыть',()=>folder?navigate(data.id):row.click());
-      if(!folder&&data.status==='indexed') add('Быстрый просмотр',()=>preview(data));
+      add('Открыть',()=>folder?navigate(data.id):row.click(),'open');
+      if(!folder&&data.status==='indexed') add('Быстрый просмотр',()=>preview(data),'preview');
       if(!folder)add('Скачать оригинал',()=>{
         const a=el('a',{href:'/files/'+encodeURIComponent(data.id),download:data.name});
         document.body.append(a);a.click();a.remove();
@@ -377,19 +413,25 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
       labelsButton.setAttribute('aria-haspopup','menu');
       popup.append(labelsButton);
       if(!readOnly()) {
-        const initialActions=row?.querySelectorAll('.col-actions > .icon-btn');
-        if(initialActions?.length) {
+        if(folder) {
           popup.append(el('hr'));
-          for(const b of initialActions) {
+          add('Перераспознать файлы в папке',()=>reparseFolder(data.id,data.name),'redo');
+          if(!data.system){
+            add('Переименовать',()=>renameFolder(data),'edit');
+            popup.append(el('hr'));
+            add('Удалить',()=>deleteFolder(data),'trash').classList.add('files-danger');
+          }
+        } else {
+          popup.append(el('hr'));
+          const actions=()=>row.querySelectorAll('.col-actions > .icon-btn');
+          for(const [index,b] of actions().entries()) {
             if(b.title==='Переместить')continue;
             if(b.title==='Удалить')popup.append(el('hr'));
-            const opt=add(b.title,()=>b.click());
+            const opt=add(b.title,()=>actions()[index].click());
+            const icon=b.querySelector('svg')?.cloneNode(true);
+            if(icon){icon.setAttribute('aria-hidden','true');opt.prepend(icon);}
             if(b.title==='Удалить')opt.classList.add('files-danger');
           }
-        } else if(folder&&!data.system) {
-          add('Переименовать',()=>renameFolder(data));
-          popup.append(el('hr'));
-          add('Удалить',()=>deleteFolder(data)).classList.add('files-danger');
         }
       }
     }
@@ -421,6 +463,14 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
     e.preventDefault();
     const key=itemKey(true,data.id);
     showMenu({key,folder:true,data,row:entries.find(x=>x.key===key)?.row},e.clientX,e.clientY,node);
+  });
+  $('#folderList').addEventListener('keydown',e=>{
+    if(e.key!=='ContextMenu'&&!(e.shiftKey&&e.key==='F10'))return;
+    const node=e.target.closest('.folder-item');
+    if(!node||node.dataset.id===listRoot)return;
+    e.preventDefault();
+    const rect=node.getBoundingClientRect();
+    node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:rect.left+30,clientY:rect.bottom}));
   });
   $('#folderList').addEventListener('scroll',()=>dismissMenu(),{passive:true});
 
@@ -523,16 +573,25 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
     }
     const more=button('Другие действия','menu',b=>{
       const rect=b.getBoundingClientRect();
-      showMenu(item,rect.right-220,rect.bottom+3,b);
+      showMenu(item,rect.right,rect.bottom+3,b);
     });
     more.classList.add('files-more');
     more.setAttribute('aria-haspopup','menu');
+    more.setAttribute('aria-label','Другие действия с «'+data.name+'»');
     if(!folder) {
       const output=button('Печать','print',()=>print([item]));
       output.classList.add('files-print');
       actions.prepend(output);
     }
     actions.append(more);
+    if(view==='list'){
+      const details=el('div',{class:'files-details'});
+      const status=$('.col-type',row);
+      if(!folder)details.append(...Array.from(status.childNodes,n=>n.cloneNode(true)), ' · ');
+      details.append($('.col-size',row).textContent);
+      if(!folder&&data.date)details.append(' · '+data.date);
+      $('.fr-text',name).append(details);
+    }
     row.onfocus=()=>{cursor=key;};
     row.addEventListener('click',e=>{
       if(e.target.closest('button,a'))return;
@@ -547,7 +606,7 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
     },true);
     row.oncontextmenu=e=>{
       e.preventDefault();cursor=key;
-      showMenu(item,e.clientX,e.clientY,row);
+      showMenu(item,e.clientX,e.clientY,e.target.closest('.files-more')||row);
     };
     row.onkeydown=e=>{
       if(e.target.closest('button,input'))return;
@@ -581,7 +640,6 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
   });
 
   function afterRender() {
-    dismissMenu();
     thumbs.disconnect();queue.clear();
     for(const {row} of entries) $('.files-thumb',row)?.loading?.abort();
     const here=state.cur+':'+!!state.attention;
@@ -619,6 +677,7 @@ function createFiles({state,store,api,toast,el,$,refresh,render,printDesk,librar
     rows.append(sorted);
     buildToolbar();
     updateSelection();
+    menu?.sync();
   }
   return {afterRender,afterSidebar,activeDoc,printSelection:()=>print(chosen()),clear};
 }

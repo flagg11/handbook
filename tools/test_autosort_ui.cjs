@@ -42,11 +42,12 @@ async function setup(t, {document = {}, otherDocs = [], readOnly = false, sugges
     if (pathname.startsWith('/static/')) return route.fulfill({path:path.join(root, pathname)});
     if (req.method() !== 'GET') changes.push([req.method(), pathname, req.postDataJSON()]);
     switch (pathname) {
-      case '/api/config': return reply({configured:true, mode:'demo', auto_sort:true, sort_mode:mode, read_only:readOnly});
+      case '/api/config': return reply({configured:true, local:true, mode:'demo', auto_sort:true, sort_mode:mode, read_only:readOnly});
       case '/api/autosort/preview': return reply({mode,items:[
         {id:doc.id, name:doc.name, token:'a'.repeat(64), path:candidates[0].path, reason:candidates[0].reason},
         {id:'second', name:'Файл 2.pdf', token:'b'.repeat(64), path:'Рапорта', reason:'Название'},
-        {id:'third', name:'Без подписи.pdf', token:null, path:'', reason:'Нет подходящих папок'}]});
+        {id:'third', name:'Без подписи.pdf', token:null, path:'', reason:'Нет подходящих папок'}]
+        .filter(row => row.id !== doc.id || doc.folder === 'inbox')});
       case '/api/autosort/inbox': return reply({moved:1, left:2, skipped:0});
       case '/api/autosort/rules': return reply({rules:[], targets:[{id:'night',path:candidates[0].path}],formats:['xlsx','pdf']});
       case '/api/autosort/quality': return reply({eligible:3, tested:2, totals:{exact:1,parent:0,left:0,wrong:1},
@@ -67,7 +68,7 @@ async function setup(t, {document = {}, otherDocs = [], readOnly = false, sugges
   await page.goto('http://handbook.test/');
   await page.locator(`.folder-item[data-id="${doc.folder}"]`).click();
   await page.locator('[data-doc="night-xlsx"]').waitFor();
-  return {page, changes, reads};
+  return {page, changes, reads, docs};
 }
 
 test('review count follows the visible list, folder filters and library overview', async t => {
@@ -282,6 +283,8 @@ test('rule fields, quality details and narrow viewport', async t => {
     assert.ok(await panel.evaluate(n=>n.scrollWidth<=n.clientWidth && n.getBoundingClientRect().right<=innerWidth));
   }
   assert.deepEqual(changes, []);
+  await panel.getByText('Добавить правило').click();
+  assert.equal(await panel.locator('[name=prefix]').count(), 1);
   await panel.locator('[name=prefix]').fill('Сводка');
   await panel.locator('[name=sheet]').fill('Смена');
   await panel.locator('[name=format]').selectOption('xlsx');
@@ -317,4 +320,204 @@ test('settings preserve a selectable approval mode', async t => {
   await page.locator('#stAuto').waitFor({state:'detached'});
   assert.equal(changes[0][2].sort_mode,'suggest');
   assert.equal(changes[0][2].auto_sort,true);
+});
+
+test('right-click survives background indexing but closes when the target moves', async t => {
+  const {page, docs, changes} = await setup(t,{otherDocs:[{status:'processing'}]});
+  const first = page.locator('#fileRows [data-doc=night-xlsx]');
+  await first.click({button:'right'});
+  const menu = page.getByRole('menu');
+  await menu.locator('.files-labels').click();
+  const shared = menu.getByRole('menuitemradio',{name:'У всех'});
+  await shared.click();
+  docs[1].name = 'Индексация продолжается.xlsx';
+  await page.locator('[data-doc=extra-0] .fr-name').filter({hasText:docs[1].name}).waitFor();
+  assert.equal(await shared.getAttribute('aria-checked'),'true');
+  assert.ok(await shared.evaluate(b=>b===document.activeElement));
+  await page.keyboard.press('Escape');
+  await menu.getByRole('menuitem',{name:'Переместить',exact:true}).click();
+  await page.locator('.sort-dialog').waitFor();
+  await page.keyboard.press('Escape');
+  assert.ok(await first.evaluate(b=>b===document.activeElement));
+  await first.click({button:'right'});
+  docs[0].folder = 'acts';
+  await first.waitFor({state:'detached'});
+  assert.equal(await menu.count(),0);
+  assert.deepEqual(changes,[]);
+});
+
+test('selection, sidebar and file actions stay distinct with mouse and keyboard', async t => {
+  const {page, changes} = await setup(t,{otherDocs:[{}]});
+  const menu = page.locator('.files-menu');
+  const files = page.locator('#fileRows .file-row');
+  for(const file of await files.all()) await file.locator('.files-check').click();
+  await files.last().click({button:'right'});
+  assert.match(await menu.innerText(),/Выбрано: 2/);
+  assert.equal(await menu.getByText('Удалить').count(),0);
+  await menu.getByText('Снять выделение').click();
+  assert.equal(await page.locator('#fileRows :checked').count(),0);
+  const side = page.locator('.folder-item[data-id=daily]');
+  await side.press('Shift+F10');
+  await menu.getByText('Перераспознать файлы в папке').waitFor();
+  await page.keyboard.press('Escape');
+  assert.ok(await side.evaluate(b=>b===document.activeElement));
+  await files.first().press('Shift+F10');
+  await menu.getByText('Удалить',{exact:true}).click();
+  assert.ok(await page.locator('.dialog [data-x=cancel]').evaluate(b=>b===document.activeElement));
+  await page.keyboard.press('Escape');
+  assert.deepEqual(changes,[]);
+});
+
+test('long filenames keep actions and the whole menu within the viewport', async t => {
+  const {page} = await setup(t,{document:{name:'Акт_расследования_'.repeat(10)+'.xlsx'}});
+  const more = page.locator('#fileRows .files-more');
+  for(const width of [320,390,600,1024,1440]) {
+    await page.setViewportSize({width,height:600});
+    assert.ok(await page.locator('#fileTable').evaluate(n=>n.scrollWidth<=n.clientWidth),String(width));
+    assert.ok(await more.evaluate(n=>{
+      const r=n.getBoundingClientRect();
+      return r.width>0 && r.left>=0 && r.right<=innerWidth;
+    }),String(width));
+    await more.click();
+    assert.ok(await page.locator('.files-menu').evaluate(n=>{
+      const r=n.getBoundingClientRect();
+      return r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight &&
+        n.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    }),String(width));
+    await page.keyboard.press('Escape');
+    assert.ok(await more.evaluate(n=>n===document.activeElement));
+  }
+});
+
+test('settings keyboard focus stays in the topmost dialog and returns one level at a time', async t => {
+  const {page, changes} = await setup(t);
+  const settings = page.locator('#settingsBtn'), change = page.locator('#stChange');
+  await settings.click();
+  await change.click();
+  const confirm = page.getByRole('dialog',{name:'Сменить хранилище?'});
+  await confirm.waitFor();
+  assert.equal(await page.locator('.dialog').count(),2);
+  for(const key of ['Shift+Tab','Tab','Tab','Tab']) {
+    await page.keyboard.press(key);
+    assert.ok(await confirm.evaluate(n=>n.contains(document.activeElement)));
+  }
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.dialog').count(),1);
+  assert.ok(await change.evaluate(n=>n===document.activeElement));
+  await page.keyboard.press('Escape');
+  assert.ok(await settings.evaluate(n=>n===document.activeElement));
+  assert.deepEqual(changes,[]);
+});
+
+test('history wraps upwards and Escape preserves the entered search query', async t => {
+  const {page} = await setup(t);
+  await page.evaluate(()=>localStorage.setItem('hb_search_history',JSON.stringify(['Регламент','Привод','Отчёт'])));
+  const input = page.locator('#searchInput');
+  await input.focus();
+  await input.press('ArrowUp');
+  assert.equal(await page.locator('.sr-hist.active .sr-doc').innerText(),'Отчёт');
+  await input.fill('Сводка');
+  await input.press('Escape');
+  assert.ok(await page.locator('#searchResults').isHidden());
+  assert.equal(await input.inputValue(),'Сводка');
+});
+
+test('manual folder picker preserves unchecked suggestions on cancel and on move', async t => {
+  const {page, changes} = await setup(t);
+  const panel = await showFiling(page);
+  await panel.locator('.filing-item input').last().uncheck();
+  const choose = panel.locator('.filing-item button').first();
+  await choose.click();
+  await page.locator('.sort-dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await panel.waitFor();
+  assert.equal(await panel.locator('.filing-item :checked').count(),1);
+  assert.ok(await choose.evaluate(n=>n===document.activeElement));
+  assert.deepEqual(changes,[]);
+  await choose.click();
+  await page.locator('.sort-suggestions button').first().click();
+  await page.locator('.dialog [data-x=ok]').click();
+  await panel.getByText('Выбрано 0 из 1').waitFor();
+  assert.ok(await panel.locator('footer .filing-primary').isDisabled());
+  assert.deepEqual(changes,[['PATCH','/api/docs/night-xlsx',{folder:'night'}]]);
+  await panel.locator('#undoBar button').first().click();
+  await panel.getByText('Выбрано 0 из 2').waitFor();
+  assert.deepEqual(changes.at(-1),['PATCH','/api/docs/night-xlsx',{folder:'inbox'}]);
+  await page.keyboard.press('Escape');
+  await page.locator('body > #undoBar').waitFor({state:'attached'});
+});
+
+test('first run on a small screen requires a fresh check for an edited path and keeps options', async t => {
+  const {page, changes} = await setup(t);
+  await page.setViewportSize({width:320,height:568});
+  await page.route('**/api/config', r=>r.fulfill({json:{configured:false,local:true,app_name:'Handbook'}}));
+  await page.route('**/api/fs/list?*', r=>r.fulfill({json:{path:'',dirs:[{path:'D:\\Docs',name:'Документы'}]}}));
+  await page.route('**/api/fs/probe?*', r=>r.fulfill({json:{
+    path:new URL(r.request().url()).searchParams.get('path'),dirs:2,pdfs:3,size:1024,writable:true
+  }}));
+  await page.reload();
+  const next = page.locator('.wiz-foot .btn-primary'), back = page.locator('.wiz-foot .btn-ghost');
+  const fits = async () => assert.ok(await page.locator('.wiz-overlay').evaluate(n =>
+    n.scrollWidth<=n.clientWidth && n.querySelector('.wiz-foot .btn-primary').getBoundingClientRect().right<=innerWidth));
+  await page.locator('[data-m=demo]').press('Enter');
+  assert.equal(await page.locator('.wiz-steps i').count(),2);
+  await next.click();
+  await fits();
+  await back.click();
+  await page.locator('[data-m=storage]').press('Space');
+  assert.equal(await page.locator('.wiz-steps i').count(),3);
+  await next.click();
+  const input = page.locator('#wzPath');
+  await input.fill('D:\\Docs');
+  await input.press('Enter');
+  await page.locator('#wzProbe b').waitFor();
+  assert.ok(await next.isEnabled());
+  await input.fill('D:\\'+('Каталог_'.repeat(16)));
+  assert.ok(await next.isDisabled());
+  assert.equal(await page.locator('#wzProbe').innerText(),'');
+  await input.press('Enter');
+  await page.locator('#wzProbe b').waitFor();
+  await fits();
+  await next.click();
+  await page.locator('#wzAuto').selectOption('suggest');
+  await page.locator('#wzScan').selectOption('300');
+  await page.locator('#wzTrash').uncheck();
+  await fits();
+  await back.click();
+  await next.click();
+  assert.equal(await page.locator('#wzAuto').inputValue(),'suggest');
+  assert.equal(await page.locator('#wzScan').inputValue(),'300');
+  assert.ok(!await page.locator('#wzTrash').isChecked());
+  assert.deepEqual(changes,[]);
+});
+
+test('folder menus use the right target and keyboard navigation ignores hovered files', async t => {
+  const {page, changes} = await setup(t);
+  await page.locator('#fileRows [data-doc=night-xlsx]').hover();
+  await page.locator('.folder-item[data-id=root]').press('Space');
+  const folder = page.locator('#fileRows [data-id=daily]');
+  await folder.click({button:'right'});
+  const menu = page.locator('.files-menu');
+  assert.equal(await menu.locator('.files-caption').innerText(),'Сводки');
+  await menu.getByText('Открыть',{exact:true}).click();
+  await page.locator('#fileRows [data-id=night]').waitFor();
+  await page.locator('#filesTiles').click();
+  await page.locator('#fileRows [data-id=night] .files-more').click();
+  assert.equal(await menu.locator('.files-caption').innerText(),'Ночные');
+  await menu.getByText('Переименовать',{exact:true}).click();
+  assert.equal(await page.locator('.dialog input').inputValue(),'Ночные');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(changes,[]);
+});
+
+test('preview offers a manual choice when there are no safe moves to confirm', async t => {
+  const {page, changes} = await setup(t);
+  await page.route('**/api/autosort/preview', r=>r.fulfill({json:{mode:'confirm',items:[
+    {id:'night-xlsx', name:'Сводка.xlsx', token:null, path:'', reason:'Несколько совпадений'}
+  ]}}));
+  const panel = await showFiling(page);
+  assert.match(await panel.innerText(),/Выберите папку вручную/);
+  assert.equal(await panel.locator('.filing-primary').count(),0);
+  assert.ok(await panel.getByRole('button',{name:'Выбрать папку'}).isEnabled());
+  assert.deepEqual(changes,[]);
 });

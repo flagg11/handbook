@@ -7,7 +7,18 @@ function openFiling({api, el, state, refresh, toast, moveDocDialog}) {
   const footer = el('footer');
   const message = el('p', {class:'filing-message', role:'status'});
   const readOnly = state.cfg.read_only;
-  let active, busy = false, request, dirty = false;
+  const undoBar = document.getElementById('undoBar');
+  let active, busy = false, request, dirty = false, picking = false, previewSelection;
+  function restoreUndo() {
+    if (undoBar.parentNode === box) {
+      undoBar.inert = false;
+      document.body.append(undoBar);
+    }
+  }
+  // A native modal makes the rest of the page, including its Undo button, inert.
+  box.addEventListener('undone', () => {
+    if (active === 'preview' && !busy) show('preview', previewSelection);
+  });
   function button(text, fn, cls='') {
     const b = el('button', {type:'button', text, class:cls});
     b.onclick = fn;
@@ -17,18 +28,25 @@ function openFiling({api, el, state, refresh, toast, moveDocDialog}) {
   function lock(value) {
     busy = value;
     for (const n of [nav, body, footer, header]) n.inert = value;
+    if (undoBar.parentNode === box) undoBar.inert = value;
   }
   function canLeave() { return !busy && (!dirty || confirm('Закрыть без сохранения изменений правил?')); }
   header.append(button('Закрыть', () => { if (canLeave()) box.close(); }));
   box.oncancel = e => { if (!canLeave()) e.preventDefault(); };
-  box.onclose = () => { request?.abort(); box.remove(); };
+  box.onclose = () => {
+    if (picking) return;
+    request?.abort();
+    restoreUndo();
+    box.remove();
+  };
   const views = {preview:['Входящие', preview], rules:['Правила', rules], quality:['Проверка качества', quality]};
   for (const [key, [title]] of Object.entries(views)) {
     const b = button(title, () => { if (key !== active && canLeave()) show(key); });
     b.dataset.view = key;
     nav.append(b);
   }
-  async function show(key) {
+  async function show(key, previous) {
+    if (key !== 'preview') restoreUndo();
     dirty = false;
     active = key;
     for (const b of nav.children) {
@@ -46,22 +64,22 @@ function openFiling({api, el, state, refresh, toast, moveDocDialog}) {
       const result = await api('GET', '/api/autosort/' + key, undefined, signal);
       if (signal.aborted) return;
       message.textContent = '';
-      views[key][1](result);
+      views[key][1](result, previous);
     } catch (e) {
       if (signal.aborted) return;
       message.textContent = e.message;
-      footer.append(button('Повторить', () => show(key)));
+      footer.append(button('Повторить', () => show(key, previous)));
     }
   }
 
-  function preview({items, mode}) {
+  function preview({items, mode}, previous) {
     const selectable = !readOnly && mode !== 'suggest';
     const ready = items.filter(x => x.token);
+    const selected = previewSelection = new Map();
     if (!items.length) {
       body.append(note('Во «Входящих» нет обработанных файлов. После индексации здесь появятся предложения.'));
       return;
     }
-    const selected = new Map();
     const all = el('input', {type:'checkbox', 'aria-label':'Выбрать все предложенные переносы'});
     const summary = el('strong');
     const apply = button('Переместить выбранные', async () => {
@@ -83,11 +101,11 @@ function openFiling({api, el, state, refresh, toast, moveDocDialog}) {
       summary.textContent = 'Выбрано ' + selected.size + ' из ' + ready.length;
       apply.disabled = !selected.size;
     };
-    body.append(note('Обработано ' + items.length + ' · предложено переносов ' + ready.length +
-      ' · нужен выбор ' + (items.length - ready.length)));
-    body.append(note(readOnly ? 'Библиотека открыта только для чтения.' : mode === 'suggest'
-      ? 'Включены только подсказки. Выберите папку для каждого файла вручную.'
-      : 'Проверьте пути. После подтверждения выбранные оригиналы переместятся в указанные папки.'));
+    body.append(note('Файлов: ' + items.length + ' · с предложениями: ' + ready.length));
+    if (readOnly) body.append(note('Библиотека открыта только для чтения.'));
+    else if (!ready.length) body.append(note('Подходящие папки не найдены. Выберите папку вручную или добавьте правило.'));
+    else if (mode === 'suggest') body.append(note('Включены только подсказки. Выберите папку для каждого файла вручную.'));
+    else body.append(note('Проверьте пути. После подтверждения выбранные оригиналы переместятся в указанные папки.'));
     if (selectable && ready.length) {
       const label = el('label', {class:'filing-all'});
       label.append(all, ' Выбрать все предложенные переносы');
@@ -107,8 +125,9 @@ function openFiling({api, el, state, refresh, toast, moveDocDialog}) {
       if (row.token && selectable) {
         const check = el('input', {type:'checkbox', value:row.id, 'aria-label':row.name});
         check.dataset.token = row.token;
-        check.checked = true;
-        selected.set(row.id, row.token);
+        // A refreshed preview may propose a different destination for the same file.
+        check.checked = !previous || previous.get(row.id) === row.token;
+        if (check.checked) selected.set(row.id, row.token);
         check.onchange = () => { check.checked ? selected.set(row.id, row.token) : selected.delete(row.id); update(); };
         item.append(check);
       }
@@ -116,11 +135,30 @@ function openFiling({api, el, state, refresh, toast, moveDocDialog}) {
       info.append(el('strong', {text:row.name}), el('div', {class:row.path ? 'filing-path' : 'filing-warn',
         text:row.path ? '→ ' + row.path : 'Останется во «Входящих»'}), note(row.reason));
       item.append(info);
-      if (!readOnly) item.append(button('Выбрать папку', async () => {
-        box.close();
+      if (!readOnly) item.append(button('Выбрать папку', async e => {
+        const trigger = e.currentTarget, scroll = body.scrollTop;
         const doc = state.docs.find(d => d.id === row.id);
-        if (!doc || doc.folder !== 'inbox') return toast('Обновите список документов', true);
-        await moveDocDialog(doc);
+        if (doc?.folder === 'inbox') {
+          // The library picker lives outside the native dialog's modal layer.
+          picking = true;
+          const closed = new Promise(resolve => box.addEventListener('close', resolve, {once:true}));
+          box.close();
+          await closed;
+          try { await moveDocDialog(doc); }
+          finally {
+            picking = false;
+            box.showModal();
+            trigger.focus({preventScroll:true});
+            body.scrollTop = scroll;
+          }
+          if (state.docs.some(d => d.id === row.id && d.folder === 'inbox')) return;
+          if (!undoBar.hidden) box.insertBefore(undoBar,footer);
+        }
+        await show('preview', selected);
+        if (active === 'preview') {
+          nav.querySelector('[data-view=preview]').focus({preventScroll:true});
+          body.scrollTop = scroll;
+        }
       }));
       list.append(item);
     }
@@ -190,8 +228,10 @@ function openFiling({api, el, state, refresh, toast, moveDocDialog}) {
       if (!rules.length) body.append(note('Пользовательских правил пока нет.'));
     } else {
       footer.append(button('Добавить правило', () => {
-        const section = add({});
-        change();
+        const blank = Array.from(list.children).find(s =>
+          Array.from(s.querySelectorAll('.filing-grid [name]')).every(n => !n.value.trim()));
+        const section = blank || add({});
+        if (!blank) change();
         section.querySelector('[name=prefix]').focus();
         section.scrollIntoView({block:'nearest'});
       }), save);

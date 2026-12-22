@@ -108,36 +108,65 @@ async function reparseFolder(fid, name) {
 function dialog({ title, bodyHtml = '', ok = 'Готово', cancel = 'Отмена', danger = false, onMount, validate }) {
   return new Promise((resolve) => {
     const host = $('#dialogHost');
+    const previous = document.activeElement;
+    const parent = host.lastElementChild;
+    if (parent) parent.inert = true;
     const ov = el('div', { class: 'overlay' });
-    const dlg = el('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true' });
+    const dlg = el('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
     dlg.innerHTML = `<h3>${esc(title)}</h3><div class="dlg-body">${bodyHtml}<div class="dlg-err"></div></div>
       <div class="dlg-foot"><button class="btn btn-ghost" data-x="cancel">${esc(cancel)}</button>
       <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-x="ok">${esc(ok)}</button></div>`;
     ov.appendChild(dlg); host.appendChild(ov);
+    $('.dlg-err', dlg).setAttribute('role','alert');
     const done = (v) => {
       if (v === null && (busy || (dlg.dataset.dirty && !confirm('Закрыть без сохранения изменений?')))) return;
-      document.removeEventListener('keydown', onKey, true); ov.remove(); resolve(v);
+      document.removeEventListener('keydown', onKey, true); ov.remove();
+      if (parent) parent.inert = false;
+      if (previous?.isConnected) previous.focus({preventScroll:true});
+      resolve(v);
     };
     dlg.addEventListener('input',()=>{dlg.dataset.dirty='1';});
     let busy = false;
     const submit = async () => {
       if (busy) return;
       busy = true;
-      const err = validate ? await validate(dlg) : null;
-      busy = false;
-      if (err) { $('.dlg-err', dlg).textContent = err; return; }
+      let err;
+      try { err = validate ? await validate(dlg) : null; }
+      catch (e) { err = e.message || 'Не удалось сохранить изменения'; }
+      finally { busy = false; }
+      if (err) {
+        const warning = $('.dlg-err', dlg);
+        warning.textContent = err;
+        warning.scrollIntoView({block:'nearest'});
+        return;
+      }
       done(dlg._value !== undefined ? dlg._value : true);
     };
     const onKey = (e) => {
-      if (e.key === 'Escape') { e.stopPropagation(); done(null); }
-      else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); e.stopPropagation(); submit(); }
+      if (host.lastElementChild !== ov || e.isComposing || $('dialog[open]')) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); }
+      else if (e.key === 'Tab') {
+        const stops = $$('button:enabled,input:enabled,select:enabled,textarea:enabled,a[href],[tabindex="0"]',dlg)
+          .filter(n => n.getClientRects().length && !n.closest('[inert]'));
+        const first = stops[0], last = stops.at(-1);
+        if (!dlg.contains(e.target) || e.target === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first)?.focus();
+        }
+      } else if (e.key === 'Enter' && e.target.matches('input:not([type=checkbox])') && !$('[data-x=ok]', dlg).disabled) {
+        e.preventDefault(); e.stopPropagation(); submit();
+      }
     };
     document.addEventListener('keydown', onKey, true);
     ov.addEventListener('mousedown', (e) => { if (e.target === ov) done(null); });
     $('[data-x=cancel]', dlg).onclick = () => done(null);
     $('[data-x=ok]', dlg).onclick = submit;
     if (onMount) onMount(dlg);
-    const inp = $('input', dlg); if (inp) { inp.focus(); inp.select(); } else $('[data-x=ok]', dlg).focus();
+    if (!dlg.contains(document.activeElement)) {
+      const inp = $('input:not([type=hidden]):enabled', dlg);
+      if (inp) { inp.focus(); if (inp.type==='text') inp.select(); }
+      else $(danger ? '[data-x=cancel]' : '[data-x=ok]', dlg).focus();
+    }
   });
 }
 
@@ -270,8 +299,10 @@ async function refresh({ quiet = false } = {}) {
     for (const d of docs) {
       const p = prev.get(d.id);
       if (p && p.want_sort && !p.auto && d.auto && d.status === 'indexed') {
-        toast(d.folder === INBOX ? `«${d.name}»: папка не определена, файл остался во «Входящих»` :
-          `«${d.name}» → ${pathText(d.folder)}`);
+        const pending = state.cfg.sort_mode === 'confirm' || state.cfg.sort_mode === 'suggest';
+        toast(d.folder !== INBOX ? `«${d.name}» → ${pathText(d.folder)}` : pending
+          ? `«${d.name}» обработан. Проверьте выбор папки во «Входящих»`
+          : `«${d.name}» остался во «Входящих». Выберите папку вручную`);
       }
       if (p && p.status === 'processing' && d.status === 'error') toast(`Не удалось обработать «${d.name}»: ${d.error}`, true);
     }
@@ -296,11 +327,33 @@ function render() { renderSidebar(); renderMain(); fileList.afterRender(); }
 
 function renderSidebar() {
   const box = $('#folderList');
+  const focused = document.activeElement?.closest('#folderList .folder-item')?.dataset.id;
   box.innerHTML = '';
+  function keyboard(node, id, label, expandable, expanded) {
+    node.tabIndex = (focused || state.cur) === id ? 0 : -1;
+    node.setAttribute('role','button');
+    node.setAttribute('aria-label',label);
+    if (state.cur === id) node.setAttribute('aria-current','page');
+    if (expandable) node.setAttribute('aria-expanded', String(expanded));
+    node.onkeydown = e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); node.click(); return; }
+      if (expandable && e.key === (expanded ? 'ArrowLeft' : 'ArrowRight')) {
+        e.preventDefault(); toggleExpand(id); return;
+      }
+      if (!['ArrowDown','ArrowUp','Home','End'].includes(e.key)) return;
+      e.preventDefault();
+      const nodes = $$('.folder-item',box);
+      const i = nodes.indexOf(node);
+      const next = e.key==='Home' ? nodes[0] : e.key==='End' ? nodes.at(-1) : nodes[i + (e.key==='ArrowDown' ? 1 : -1)];
+      if (next) { node.tabIndex=-1; next.tabIndex=0; next.focus(); }
+    };
+  }
   const row = (f, depth) => {
     const kids = childrenOf(f.id);
     const open = state.expanded.has(f.id);
     const d = el('div', { class: 'folder-item' + (state.cur === f.id ? ' active' : ''), 'data-id': f.id });
+    d.title = f.name;
+    keyboard(d,f.id,f.name,kids.length,open);
     d.style.paddingLeft = (4 + depth * 16) + 'px';
     if (!f.system && !state.cfg.read_only) d.draggable = true;
     const attn = f.id === INBOX && f.total > 0;
@@ -314,6 +367,7 @@ function renderSidebar() {
     if (open) for (const k of kids) row(k, depth + 1);
   };
   const rootItem = el('div', { class: 'folder-item' + (state.cur === ROOT ? ' active' : ''), 'data-id': ROOT });
+  keyboard(rootItem, ROOT, 'Все файлы', false, false);
   rootItem.innerHTML = `<span class="fi-toggle" style="visibility:hidden">${ICON.chev}</span><span class="fi-icon">${ICON.home}</span><span class="fi-name">Все файлы</span><span class="fi-count">${state.docs.length}</span>`;
   rootItem.onclick = () => navigate(ROOT);
   wireFolderDnD(rootItem, { id: ROOT });
@@ -322,6 +376,9 @@ function renderSidebar() {
   const inbox = state.folders.find((f) => f.id === INBOX);
   if (inbox) { box.appendChild(el('div', { class: 'folder-sep' })); row(inbox, 0); }
   fileList.afterSidebar();
+  const active = $('.folder-item[tabindex="0"]', box);
+  if (!active) rootItem.tabIndex=0;
+  if (focused) (active || rootItem).focus({preventScroll:true});
 }
 
 function toggleExpand(id) {
@@ -338,6 +395,7 @@ function navigate(id) {
   store.set('expanded', [...state.expanded]);
   store.set('cur', id);
   render();
+  $('#folderList .active')?.scrollIntoView({block:'nearest'});
 }
 
 function distributeInbox() {
@@ -460,7 +518,7 @@ function folderRow(f) {
   const r = el('div', { class: 'file-row', 'data-id': f.id });
   if (!f.system && !state.cfg.read_only) r.draggable = true;
   r.innerHTML = `<div class="col-name"><span class="fr-icon">${f.id === INBOX ? ICON.inbox : ICON.folder}</span>
-    <div class="fr-text"><div class="fr-name">${esc(f.name)}</div></div></div>
+    <div class="fr-text"><div class="fr-name" title="${esc(f.name)}">${esc(f.name)}</div></div></div>
     <div class="col-type">Папка</div><div class="col-size">${f.total} ${plural(f.total, 'файл', 'файла', 'файлов')}</div><div class="col-date"></div>
     <div class="col-actions"></div>`;
   const act = $('.col-actions', r);
@@ -543,7 +601,8 @@ function docRow(d) {
   r.onclick = (e) => {
     if (e.target.closest('button')) return;
     if (d.status === 'indexed') openViewer(d.id, { q: $('#searchInput').value.trim() });
-    else if (d.status === 'error') toast(`Ошибка разбора: ${d.error || 'неизвестная'}. Исправьте причину и нажмите «Перераспознать» справа в строке`, true);
+    else if (d.status === 'error') toast(`Ошибка разбора: ${d.error || 'неизвестная'}.` +
+      (state.cfg.read_only ? '' : ' Исправьте причину и выберите «Перераспознать» в меню «…».'), true);
     else toast('Файл ещё обрабатывается');
   };
   r.addEventListener('dragstart', (e) => { drag = { type: 'doc', id: d.id }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', d.name); r.classList.add('dragging'); });
@@ -1022,11 +1081,19 @@ function wireSearch() {
   inp.addEventListener('keydown', (e) => {
     if ($('#searchResults').hidden && ['ArrowDown','ArrowUp'].includes(e.key)) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); if (searchItems.length) setActiveResult((searchActive + 1) % searchItems.length); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); if (searchItems.length) setActiveResult((searchActive - 1 + searchItems.length) % searchItems.length); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (searchItems.length) setActiveResult(searchActive <= 0 ? searchItems.length - 1 : searchActive - 1); }
     else if (e.key === 'Enter') { e.preventDefault(); clearTimeout(searchTimer); if (searchActive >= 0) searchItems[searchActive].click(); else { histAdd(inp.value); runSearch(); } }
-    else if (e.key === 'Escape') { hideResults(); inp.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); hideResults(); inp.blur(); }
   });
   document.addEventListener('mousedown', (e) => { if (!e.target.closest('.searchwrap')) hideResults(); });
+  document.addEventListener('focusin', (e) => {
+    if (!$('#searchResults').hidden && !e.target.closest('.searchwrap')) hideResults();
+  });
+  const narrow = matchMedia('(max-width:640px)');
+  const placeholder = inp.placeholder;
+  const resizeHint = () => { inp.placeholder = narrow.matches ? 'Поиск…' : placeholder; };
+  narrow.addEventListener('change',resizeHint);
+  resizeHint();
 }
 
 /* ---- просмотрщик ---- */
@@ -2330,9 +2397,21 @@ function applyBrand() {
   document.title = name + ' · Handbook ' + state.cfg.version;
 }
 
-function autoSortHint(storage) {
-  const source = storage ? 'Для новых файлов во «Входящих».' : 'Для новых загрузок.';
-  return source + ' Автоматический режим переносит оригиналы. В режиме подтверждения доступен групповой перенос, с подсказками папку выбирают для каждого файла.';
+function bindSortHint(select, storage) {
+  const hint = select.closest('.wiz-opt').querySelector('small');
+  hint.id = select.id + 'Hint';
+  select.setAttribute('aria-describedby',hint.id);
+  select.onchange = () => {
+    const modes = {
+      off:'Для ручного разбора откройте «Инструменты → Автосортировка».',
+      suggest:'Новые файлы останутся во «Входящих». Выберите папку для каждого файла по подсказкам.',
+      confirm:'Проверьте предложенные папки и подтвердите перенос выбранных файлов во «Входящих».',
+      auto:storage ? 'Программа сама переместит оригиналы на диске. Спорные случаи останутся во «Входящих».'
+                   : 'Новые загрузки распределяются по папкам. Спорные случаи останутся во «Входящих».',
+    };
+    hint.textContent = modes[select.value];
+  };
+  select.onchange();
 }
 
 function sortSelect(id, mode) {
@@ -2344,21 +2423,22 @@ function sortSelect(id, mode) {
 function runWizard() {
   return new Promise((resolve) => {
     const ov = el('div', { class: 'wiz-overlay' });
-    const card = el('div', { class: 'wiz' });
+    const card = el('div', { class: 'wiz', role:'dialog', 'aria-modal':'true', 'aria-labelledby':'wzTitle' });
+    $('.shell').inert = true;
     ov.appendChild(card);
     $('#dialogHost').appendChild(ov);
     const ocrOk = !!(state.cfg.ocr_available && state.cfg.ocr_available.engine);
     const W = { i: 0, mode: 'storage', name: state.cfg.app_name, root: '', probe: null, auto_sort: false, scan_interval: 30, ocr: ocrOk, trash: true };
     const stepsOf = () => (W.mode === 'storage' ? ['name', 'path', 'opts'] : ['name', 'opts']);
 
+    const progress = () => stepsOf().map((_, k) => `<i class="${k <= W.i ? 'on' : ''}"></i>`).join('');
     const frame = (title, lead, body, { next = 'Далее', back = true, nextOff = false, onNext } = {}) => {
-      const steps = stepsOf();
       card.innerHTML = '';
-      card.appendChild(el('div', { class: 'wiz-steps' }, steps.map((_, k) => `<i class="${k <= W.i ? 'on' : ''}"></i>`).join('')));
-      card.appendChild(el('h2', { text: title }));
+      card.appendChild(el('div', { class: 'wiz-steps' }, progress()));
+      card.appendChild(el('h2', { id:'wzTitle', text: title, tabindex:'-1' }));
       if (lead) card.appendChild(el('p', { text: lead }));
       card.appendChild(body);
-      const err = el('div', { class: 'wiz-err' });
+      const err = el('div', { class: 'wiz-err', role:'alert' });
       card.appendChild(err);
       const foot = el('div', { class: 'wiz-foot' });
       const bb = el('button', { class: 'btn btn-ghost', type: 'button', text: 'Назад' });
@@ -2367,10 +2447,10 @@ function runWizard() {
       const nb = el('button', { class: 'btn btn-primary', type: 'button', text: next });
       nb.disabled = nextOff;
       nb.onclick = async () => {
-        nb.disabled = true;
+        nb.disabled = bb.disabled = true;
         err.textContent = '';
         try { await onNext(err); } catch (e) { err.textContent = e.message; }
-        nb.disabled = false;
+        nb.disabled = bb.disabled = false;
       };
       foot.appendChild(bb); foot.appendChild(nb);
       card.appendChild(foot);
@@ -2382,11 +2462,22 @@ function runWizard() {
       body.innerHTML = `<label class="fld">Название хранилища (показывается вверху, его можно поменять в настройках)
           <input class="dlg-input" id="wzName" maxlength="40" value="${esc(W.name)}"></label>
         <div class="wiz-choice">
-          <div class="wiz-card ${W.mode === 'storage' ? 'sel' : ''}" data-m="storage"><b>Подключить мою папку</b><span>Папки и документы берутся с диска как есть, файлы не копируются и не меняются. Поиск строится по ним.</span></div>
-          <div class="wiz-card ${W.mode === 'demo' ? 'sel' : ''}" data-m="demo"><b>Учебный набор</b><span>Попробуйте поиск и печать на примерах из готовых папок.</span></div>
+          <button type="button" class="wiz-card ${W.mode === 'storage' ? 'sel' : ''}" data-m="storage"><b>Подключить мою папку</b><span>Поиск работает с файлами на диске. Перемещение, переименование и удаление затрагивают оригиналы.</span></button>
+          <button type="button" class="wiz-card ${W.mode === 'demo' ? 'sel' : ''}" data-m="demo"><b>Учебный набор</b><span>Попробуйте поиск и печать на примерах из готовых папок.</span></button>
         </div>`;
-      for (const c of $$('.wiz-card', body)) c.onclick = () => { W.name = $('#wzName').value; W.mode = c.dataset.m; W.auto_sort = W.mode === 'demo'; draw(); };
-      frame('Первая настройка', 'Хранилище работает как оболочка над обычной папкой: подключите её, и документы будут распознаны, дерево папок повторит дерево на диске, а поиск пойдёт по содержимому.', body, {
+      for (const c of $$('.wiz-card', body)) {
+        c.setAttribute('aria-pressed',String(c.dataset.m===W.mode));
+        c.onclick = () => {
+          if (W.mode !== c.dataset.m) W.sortMode = null;
+          W.name = $('#wzName').value; W.mode = c.dataset.m;
+          $('.wiz-steps',card).innerHTML = progress();
+          for (const option of $$('.wiz-card',body)) {
+            option.classList.toggle('sel', option===c);
+            option.setAttribute('aria-pressed',String(option===c));
+          }
+        };
+      }
+      frame('Первая настройка', 'Выберите папку с документами или попробуйте Handbook на учебном наборе. Программа сохранит структуру папок и подготовит поиск по содержимому.', body, {
         onNext: async (err) => {
           const v = $('#wzName').value.trim();
           if (!v) { err.textContent = 'Введите название'; return; }
@@ -2405,42 +2496,65 @@ function runWizard() {
         nextOff: !W.probe,
         onNext: async () => { W.i++; draw(); },
       });
-      const box = $('#wzBrowse', body), pr = $('#wzProbe', body);
+      const box = $('#wzBrowse', body), pr = $('#wzProbe', body), pathInput = $('#wzPath', body);
+      pathInput.setAttribute('aria-label','Путь к папке с документами');
+      pr.setAttribute('role','status');
+      let probeSeq = 0, listSeq = 0;
+      const resetProbe = () => {
+        ++probeSeq;
+        W.probe = null;
+        W.root = '';
+        fr.nb.disabled = true;
+        pr.replaceChildren();
+      };
+      pathInput.oninput = resetProbe;
       const showProbe = (p) => {
         W.probe = p;
         W.root = p.path;
-        $('#wzPath').value = p.path;
+        pathInput.value = p.path;
         pr.innerHTML = `<div class="wiz-probe ${p.writable && p.pdfs ? '' : 'warn'}">Выбрана: <b>${esc(p.path)}</b><br>Найдено: папок ${p.dirs}${p.capped ? '+' : ''}, поддерживаемых файлов ${p.pdfs}${p.capped ? '+' : ''} (${fmtBytes(p.size)}).` +
           `${p.pdfs ? '' : ' Документов пока нет, они подхватятся, как только появятся.'}${/^(\\\\|\/\/)/.test(p.path) ? ' Сетевая папка: если связь пропадёт, уже распознанное сохранится, а проверка продолжится после восстановления.' : ''}${p.writable ? '' : ' Папка только для чтения: создавать, переносить и загружать файлы не получится.'}</div>`;
         fr.nb.disabled = false;
       };
       const choose = async (path) => {
-        try { showProbe(await api('GET', '/api/fs/probe?path=' + encodeURIComponent(path))); }
-        catch (e) { pr.innerHTML = `<div class="wiz-probe warn">${esc(e.message)}</div>`; fr.nb.disabled = true; W.probe = null; }
+        resetProbe();
+        const seq = probeSeq;
+        pr.textContent = 'Проверяем папку…';
+        try {
+          const result = await api('GET', '/api/fs/probe?path=' + encodeURIComponent(path));
+          if (seq === probeSeq && body.isConnected) showProbe(result);
+        } catch (e) {
+          if (seq === probeSeq) pr.replaceChildren(el('div', {class:'wiz-probe warn', text:e.message}));
+        }
       };
       const list = async (path) => {
+        const seq = ++listSeq;
         let r;
         try { r = await api('GET', '/api/fs/list?path=' + encodeURIComponent(path || '')); }
-        catch (e) { box.innerHTML = `<div class="br-cur">${esc(e.message)}</div>`; return; }
+        catch (e) { if (seq === listSeq) box.replaceChildren(el('div',{class:'br-cur',text:e.message})); return; }
+        if (seq !== listSeq || !body.isConnected) return;
+        const refocus = box.contains(document.activeElement);
         box.innerHTML = '';
+        box.scrollTop = 0;
         box.appendChild(el('div', { class: 'br-cur', text: r.path || 'Диски и домашняя папка' }));
         if (!r.path && r.net_hint) box.appendChild(el('div', { class: 'br-item', style: 'cursor:default;color:var(--fg-faint);white-space:normal' }, 'Сетевая папка: введите путь вида \\\\сервер\\общая в поле выше и нажмите «Показать».'));
         if (r.path) {
-          const use = el('div', { class: 'br-item' }, `<b>Выбрать эту папку</b><span style="color:var(--fg-faint)">Файлов здесь: ${r.pdfs}</span>`);
+          const use = el('button', { type:'button', class: 'br-item' }, `<b>Выбрать эту папку</b><span style="color:var(--fg-faint)">Файлов здесь: ${r.pdfs}</span>`);
           use.onclick = () => choose(r.path);
           box.appendChild(use);
-          const up = el('div', { class: 'br-item' }, ICON.folder + ' ..');
+          const up = el('button', { type:'button', class: 'br-item' }, ICON.folder + ' На уровень выше');
           up.onclick = () => list(r.parent || '');
           box.appendChild(up);
         }
         for (const d of r.dirs) {
-          const it = el('div', { class: 'br-item' }, ICON.folder + ' ' + esc(d.name));
+          const it = el('button', { type:'button', class: 'br-item' }, ICON.folder + ' ' + esc(d.name));
           it.onclick = () => list(d.path);
           box.appendChild(it);
         }
         if (!r.dirs.length && r.path) box.appendChild(el('div', { class: 'br-item', style: 'cursor:default;color:var(--fg-faint)' }, 'Вложенных папок нет'));
+        if (refocus) ($('button',box) || pathInput).focus({preventScroll:true});
       };
-      $('#wzGo', body).onclick = async () => { const v = $('#wzPath').value.trim(); if (v) { await list(v); await choose(v); } };
+      $('#wzGo', body).onclick = () => { const v = pathInput.value.trim(); if (v) { list(v); choose(v); } };
       $('#wzPath', body).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#wzGo').click(); } });
       list(W.root || '');
       if (W.probe) showProbe(W.probe);
@@ -2451,21 +2565,27 @@ function runWizard() {
       const body = el('div', {});
       const opt = (title, hint, ctrl) => `<div class="wiz-opt"><div class="o-txt"><b>${title}</b><small>${hint}</small></div>${ctrl}</div>`;
       body.innerHTML =
-        opt('Автосортировка', autoSortHint(st), sortSelect('wzAuto', st ? 'confirm' : 'auto')) +
+        opt('Автосортировка', '', sortSelect('wzAuto', W.sortMode || (st ? 'confirm' : 'auto'))) +
         (st ? opt('Проверять папку на изменения', 'Файлы, добавленные, перенесённые или удалённые снаружи (в проводнике, через синхронизацию), подхватываются сами.',
-          `<select id="wzScan">${[[10, 'каждые 10 секунд'], [30, 'каждые 30 секунд'], [300, 'каждые 5 минут'], [0, 'только вручную']].map(([v, t]) => `<option value="${v}" ${W.scan_interval === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`) : '') +
+          `<select id="wzScan" aria-label="Проверка изменений">${[[10, 'каждые 10 секунд'], [30, 'каждые 30 секунд'], [300, 'каждые 5 минут'], [0, 'только вручную']].map(([v, t]) => `<option value="${v}" ${W.scan_interval === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`) : '') +
         (st ? opt('Удаление через корзину', 'Удалённые в программе файлы и папки уходят в скрытую папку .handbook_trash внутри хранилища, а не стираются насовсем.',
-          `<label class="switch"><input type="checkbox" id="wzTrash" ${W.trash ? 'checked' : ''}></label>`) : '');
+          `<label class="switch"><input type="checkbox" id="wzTrash" aria-label="Удаление через корзину" ${W.trash ? 'checked' : ''}></label>`) : '');
+      bindSortHint($('#wzAuto', body),st);
+      $('#wzAuto', body).addEventListener('change', e => { W.sortMode = e.target.value; });
+      if (st) {
+        $('#wzScan', body).onchange = e => { W.scan_interval = +e.target.value; };
+        $('#wzTrash', body).onchange = e => { W.trash = e.target.checked; };
+      }
       frame('Настройки', 'Всё это можно изменить позже в настройках (шестерёнка вверху).', body, {
         next: st ? 'Подключить и распознать' : 'Запустить учебный набор',
         onNext: async (err) => {
           const sortMode = $('#wzAuto').value;
           W.auto_sort = sortMode !== 'off';
-          if (st) { W.scan_interval = +$('#wzScan').value; W.trash = $('#wzTrash').checked; }
           W.ocr = true;
           try {
             state.cfg = await api('POST', '/api/setup', { mode: W.mode, app_name: W.name, root: W.root, auto_sort: W.auto_sort, sort_mode: W.auto_sort ? sortMode : 'confirm', scan_interval: W.scan_interval, ocr: W.ocr, trash: W.trash });
             ov.remove();
+            $('.shell').inert = false;
             resolve();
           } catch (e) { err.textContent = e.message; }
         },
@@ -2475,6 +2595,8 @@ function runWizard() {
     function draw() {
       const k = stepsOf()[W.i];
       if (k === 'name') stepName(); else if (k === 'path') stepPath(); else stepOpts();
+      ov.scrollTop = 0;
+      if (k !== 'name') $('#wzTitle',card).focus({preventScroll:true});
     }
     draw();
   });
@@ -2488,18 +2610,19 @@ async function openSettings() {
   const body = `<label class="fld" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--fg-muted);margin-bottom:8px">Название
       <input class="dlg-input" id="stName" maxlength="40" value="${esc(c.app_name)}"></label>
     <div class="set-info">${st ? (c.local ? 'Подключена папка: <b>' + esc(c.root) + '</b>' : 'Подключена папка на сервере') : 'Учебный набор документов'}</div>` +
-    row('Автосортировка', autoSortHint(st), sortSelect('stAuto', c.auto_sort ? (c.sort_mode || 'auto') : 'off')) +
+    row('Автосортировка', '', sortSelect('stAuto', c.auto_sort ? (c.sort_mode || 'auto') : 'off')) +
     (st ? row('Проверка изменений', 'Как часто смотреть, что изменилось в папке снаружи.',
-      `<select id="stScan">${[[10, '10 секунд'], [30, '30 секунд'], [300, '5 минут'], [0, 'вручную']].map(([v, t]) => `<option value="${v}" ${c.scan_interval === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`) : '') +
+      `<select id="stScan" aria-label="Проверка изменений">${[[10, '10 секунд'], [30, '30 секунд'], [300, '5 минут'], [0, 'вручную']].map(([v, t]) => `<option value="${v}" ${c.scan_interval === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`) : '') +
     row('Распознавание сканов', ocrOk ? 'Действует на файлы, которые обрабатываются дальше. Уже разобранные файлы можно перераспознать в просмотрщике.' : 'Tesseract не найден: сканы остаются картинками и в поиск не попадают.',
-      `<label class="switch"><input type="checkbox" id="stOcr" ${c.ocr ? 'checked' : ''} ${ocrOk ? '' : 'disabled'}></label>`) +
+      `<label class="switch"><input type="checkbox" id="stOcr" aria-label="Распознавание сканов" ${c.ocr ? 'checked' : ''} ${ocrOk ? '' : 'disabled'}></label>`) +
     (st ? row('Удаление через корзину', 'Удалённое уходит в .handbook_trash внутри хранилища.',
-      `<label class="switch"><input type="checkbox" id="stTrash" ${c.trash ? 'checked' : ''}></label>`) : '') +
+      `<label class="switch"><input type="checkbox" id="stTrash" aria-label="Удаление через корзину" ${c.trash ? 'checked' : ''}></label>`) : '') +
     `<div class="set-actions">${st ? '<button class="btn btn-ghost" type="button" id="stRescan">Проверить папку сейчас</button>' : ''}<button class="btn btn-ghost" type="button" id="stChange" style="color:var(--bad-fg)">Сменить хранилище…</button></div>`;
   const ok = await dialog({
     title: 'Настройки', ok: 'Сохранить', bodyHtml: body,
     onMount: (d) => {
       d.classList.add('wide');
+      bindSortHint($('#stAuto', d),st);
       const re = $('#stRescan', d);
       if (re) re.onclick = async () => {
         re.disabled = true;
@@ -2588,6 +2711,6 @@ const desk=createWorkspace({seamlessCopy,libraryActions:{
 const printDesk = createPrintDesk({api,toast,state,current:()=>V,pageNumber:curPage});
 const library = createLibrary({state,store,api,toast,el,$,refresh,render,viewer,desk,printDesk,current:()=>V,open:openViewer});
 const fileList = createFiles({state,store,api,toast,el,$,refresh,render,printDesk,library,pickFolder,moveDocDialog,
-  descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,preview:doc=>viewer.quick(doc)});
+  descendantsOf,docsUnder,navigate,renameFolder,deleteFolder,reparseFolder,preview:doc=>viewer.quick(doc)});
 init();
 })();

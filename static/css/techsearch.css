@@ -4,6 +4,9 @@
   gap:8px; max-width:714px; min-width:0;
 }
 .searchwrap .search {min-width:0}
+.searchwrap .search::placeholder {text-overflow:ellipsis; color:var(--fg-muted);}
+.searchwrap .search {text-overflow:ellipsis;}
+#searchResults {max-height:min(70dvh,calc(100dvh - 112px)); overscroll-behavior:contain;}
 .searchwrap .filter-trigger,.searchwrap .kbd {translate:calc(-1 * var(--tech-width) - 8px) 0}
 #techOpen {
   display:flex; align-items:center; justify-content:center; gap:7px; height:40px;

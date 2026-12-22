@@ -227,7 +227,7 @@ function createViewer({ $, el, store, api, toast, open, current, curPage, resize
     const root = $('#viewerHost .viewer'), body = $('.v-body',root);
     const signal = v.abort.signal;
     const view = v.view = {root,signal,level:steps.indexOf(100),turns:new Map(),
-      mode:'both',flow:store.get(flowKey,false)===true};
+      mode:'both',flow:store.get(flowKey,matchMedia('(max-width:760px)').matches)===true};
     const bar = el('div',{class:'viewer-bar',role:'group','aria-label':'Отображение документа'});
     $('.v-top',root).after(bar);
     const smaller = button('−','Уменьшить',()=>zoom(-1),'vZoomOut');
